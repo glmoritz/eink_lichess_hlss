@@ -1,6 +1,6 @@
 # HLSS debug deployment.
-#   Build : docker compose -f deploy/docker-compose.yml build
-#   Run   : docker compose -f deploy/docker-compose.yml up -d
+#   Build : docker compose -f deploy/compose.local.yml build
+#   Run   : docker compose -f deploy/compose.local.yml up -d
 #
 # Uses host networking so the service binds its port directly on the host,
 # resolves postgres.tutu.lan, and can reach LLSS at pccasa.tutu.lan:8008.

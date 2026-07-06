@@ -851,7 +851,7 @@ class RendererService:
                     file = 7 - dc
                 sq = chess.square(file, rank)
                 piece = board.piece_at(sq)
-                dark = bool((rank + file) % 2)
+                dark = (rank + file) % 2 == 0
                 symbol = piece.symbol() if piece else None
                 squares.append((dc, dr, symbol, dark))
         for dr in range(8):
@@ -1449,7 +1449,7 @@ class RendererService:
                     piece = board.piece_at(sq)
 
                     # square color (does NOT change with orientation)
-                    color_class = "dark" if (rank + file) % 2 else "light"
+                    color_class = "dark" if (rank + file) % 2 == 0 else "light"
 
                     # last-move highlight
                     extra_class = ""

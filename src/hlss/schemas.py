@@ -166,7 +166,13 @@ class InputProcessResponse(BaseModel):
     status: InputProcessStatus
     frame_id: Optional[str] = None
     poll_after_ms: Optional[int] = None
+    # Server-side/debug status string. NOT shown on the device.
     message: Optional[str] = None
+    # User-facing transient popup for the device to flash for a couple of
+    # seconds (e.g. "hold the button to offer a draw"). Distinct from `message`
+    # precisely because `message` carries debug strings on every response;
+    # `notice` is only set when we deliberately want the device to show a toast.
+    notice: Optional[str] = None
 
 
 # ============================================================================

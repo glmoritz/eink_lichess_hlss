@@ -1,5 +1,6 @@
-# HLSS production deployment on the server (router-linux-host).
-#   Deploy: git pull && docker compose -f deploy/compose.yml up -d --build
+# HLSS production deployment on the Linux Docker host.
+# See docs/DEPLOYMENT.md for the full deployment/update procedure,
+# including the required Alembic migration step.
 #
 # Internal-only: sits on the internal_containers macvlan pinned at 172.30.0.49,
 # serving :8000 under /api. Only LLSS calls it (no traefik labels). DNS

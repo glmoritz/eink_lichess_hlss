@@ -1,5 +1,5 @@
 # Debug image for HLSS (High Level Screen Service).
-# Build context is the repo root: `docker compose -f deploy/docker-compose.yml build`.
+# Build context is the repo root: `docker compose -f deploy/compose.local.yml build`.
 # Fixes vs the legacy root Dockerfile: no trailing-whitespace line-continuation
 # breakage, PYTHONPATH so `hlss.main` imports, and an env-driven port.
 FROM python:3.12-slim

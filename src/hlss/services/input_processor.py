@@ -97,6 +97,7 @@ class InputProcessorService:
         self,
         instance: Instance,
         button: ButtonType,
+        long_press: bool = False,
     ) -> tuple[bool, Optional[str]]:
         """
         Process a button press for the given instance.
@@ -104,6 +105,11 @@ class InputProcessorService:
         Args:
             instance: The HLSS instance
             button: The button that was pressed
+            long_press: True if this was a LONG_PRESS. Only meaningful during
+                PLAY-screen move composition, where a long press on the
+                move-completing selection commits it straight away (skipping
+                the CONFIRM step). Ignored elsewhere — a long press behaves
+                like a press on every other screen.
 
         Returns:
             Tuple of (state_changed, error_message)
@@ -139,7 +145,7 @@ class InputProcessorService:
         elif instance.current_screen == ScreenType.NEW_MATCH:
             return self._handle_new_match_input(instance, button)
         elif instance.current_screen == ScreenType.PLAY:
-            return self._handle_play_input(instance, button)
+            return self._handle_play_input(instance, button, long_press)
 
         return False, None
 
@@ -1089,6 +1095,7 @@ class InputProcessorService:
         self,
         instance: Instance,
         button: ButtonType,
+        long_press: bool = False,
     ) -> tuple[bool, Optional[str]]:
         """Handle input on the play screen."""
         if not instance.current_game_id:
@@ -1128,19 +1135,85 @@ class InputProcessorService:
         move_state = self._load_move_state(game)
         board = chess.Board(game.fen)
 
-        # Process based on current step
+        # Process based on current step. The step handlers mutate `move_state`
+        # in place (and persist it), so after the call we can inspect it to see
+        # whether the selection resolved the move.
         if move_state.step == MoveStateStep.SELECT_PIECE:
-            return self._handle_piece_selection(instance, game, button, move_state, board)
+            result = self._handle_piece_selection(instance, game, button, move_state, board)
         elif move_state.step == MoveStateStep.SELECT_FILE:
-            return self._handle_file_selection(instance, game, button, move_state, board)
+            result = self._handle_file_selection(instance, game, button, move_state, board)
         elif move_state.step == MoveStateStep.SELECT_RANK:
-            return self._handle_rank_selection(instance, game, button, move_state, board)
+            result = self._handle_rank_selection(instance, game, button, move_state, board)
         elif move_state.step == MoveStateStep.DISAMBIGUATION:
-            return self._handle_disambiguation(instance, game, button, move_state, board)
+            result = self._handle_disambiguation(instance, game, button, move_state, board)
         elif move_state.step == MoveStateStep.CONFIRM:
+            # Already at CONFIRM: BTN_1/BTN_8 confirm/cancel as usual. A long
+            # press adds nothing here, so just run the normal handler.
             return self._handle_confirmation(instance, button, move_state, game)
+        else:
+            return False, None
 
-        return False, None
+        # Long-press auto-confirm: when a coordinate/disambiguation selection
+        # just resolved the move to a single pending UCI (advanced to CONFIRM),
+        # a LONG_PRESS commits it immediately — skipping the explicit CONFIRM
+        # step and saving one slow e-ink round-trip. A short PRESS keeps the
+        # confirm-for-safety step so an accidental tap can't fire a move.
+        if (
+            long_press
+            and result
+            and result[0]
+            and move_state.step == MoveStateStep.CONFIRM
+            and move_state.pending_move
+        ):
+            pending_move = move_state.pending_move
+            self._clear_move_state(game)
+            return True, pending_move
+
+        return result
+
+    def play_short_press_hint(
+        self,
+        instance: Instance,
+        button: ButtonType,
+    ) -> Optional[str]:
+        """Decide whether a PLAY-screen short press of ENTER/ESC should be
+        swallowed and echoed back as an on-device "hold the button" hint.
+
+        Draw (ENTER) and resign (ESC) are deliberate, game-altering actions, so
+        they are LONG_PRESS-only. A short press that would otherwise do nothing
+        useful becomes a hint instead of a silent no-op.
+
+        Returns the hint text to show (caller returns NO_CHANGE + notice), or
+        None to let the press fall through to normal processing. Text is kept
+        ASCII-only (no accents) to match the device fonts, which is why the
+        codebase writes "botao"/"conteudo" rather than "botão"/"conteúdo".
+        """
+        if not instance.current_game_id:
+            return None
+        game = self.db.get(Game, instance.current_game_id)
+        if not game or game.status != GameStatus.STARTED:
+            return None
+
+        if button == ButtonType.ENTER:
+            # ENTER has no move-composition role, so a short press is always a
+            # no-op today -> always the offer-draw hint. (Valid on either
+            # player's turn, same as the long-press draw action.)
+            return "Segure o botao para oferecer empate"
+
+        if button == ButtonType.ESC:
+            # ESC short-press is the move-composition back/cancel. Only when
+            # there is nothing in progress to cancel does it become the resign
+            # hint; mid-composition it must keep its back-step behaviour, so
+            # return None there and let normal processing run.
+            move_state = self._load_move_state(game)
+            idle = (
+                move_state.step == MoveStateStep.SELECT_PIECE
+                and not move_state.selected_piece
+                and not move_state.pending_move
+            )
+            return "Segure o botao para desistir" if idle else None
+
+        return None
 
     def _load_move_state(self, game: Game) -> MoveState:
         """Load move state from the game or create a new one."""

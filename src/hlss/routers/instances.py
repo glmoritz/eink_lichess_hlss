@@ -199,6 +199,29 @@ def receive_instance_input(
     # match. Short presses keep the existing move-composition flow so
     # an accidental tap mid-move can't end the game.
     processor = InputProcessorService(db)
+
+    # PLAY-screen short-press hint: draw/resign are LONG_PRESS-only, so a short
+    # ENTER/ESC press that would otherwise do nothing useful is swallowed and
+    # echoed back as an on-device "hold the button" notice — no state change.
+    # (play_short_press_hint returns None for ESC mid-move-composition, so the
+    # normal back/cancel behaviour still runs there.)
+    if (
+        instance.current_screen == ScreenType.PLAY
+        and instance.current_game_id
+        and data.event_type.value == "PRESS"
+        and data.button.value in ("ENTER", "ESC")
+    ):
+        hint = processor.play_short_press_hint(
+            instance, ButtonType(data.button.value)
+        )
+        if hint is not None:
+            event.processed = True
+            event.processed_at = datetime.utcnow()
+            db.commit()
+            return InputProcessResponse(
+                status=InputProcessStatus.NO_CHANGE, notice=hint
+            )
+
     state_changed: bool
     move_or_error: Optional[str]
     if (
@@ -214,6 +237,7 @@ def receive_instance_input(
         state_changed, move_or_error = processor.process_button(
             instance=instance,
             button=ButtonType(data.button.value),
+            long_press=(data.event_type.value == "LONG_PRESS"),
         )
 
     move_uci: Optional[str] = None

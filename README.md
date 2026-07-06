@@ -2,6 +2,8 @@
 
 This repository implements a **High Level Screen Service (HLSS)** that allows users to play **Lichess correspondence and live games** using a **minimal e-Ink device** driven by the LLSS (Low Level Screen Service).
 
+Deployment notes for the Linux Docker host setup live in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
 The service is a **Python microservice** that:
 
 * integrates with the **Lichess API**,
