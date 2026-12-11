@@ -89,6 +89,10 @@ class PilEngine:
     HEADER_H = 50
     FOOTER_H = 50
     MARGIN = 10
+    # Top cells 0..1 (x 0..199 of the top strip) belong to the device: it
+    # draws its system zone there (battery, charging, the device-menu
+    # chevron) over every frame. App top bars start at this cell.
+    SYSTEM_CELLS = 2
 
     def __init__(self, width: int = 800, height: int = 480):
         self.width = width
@@ -1107,11 +1111,12 @@ class PilEngine:
         """PLAY-screen top strip — 8 slots = btn9..btn16 (left to right).
 
         Layout (clean Mac-style, mirrors the local device_ui header):
-          slots 0..4 : ONE wide Mac box. Chevron + separator at the
-                       left edge hint at the menu-trigger key (btn10);
-                       title text fills the rest. No per-slot button
-                       chrome in this band — the user wanted a lighter
-                       look than four boxed cells.
+          slots 0..1 : the device's system zone (battery + device-menu
+                       chevron), drawn by the firmware over the frame.
+                       Left blank here.
+          slots 2..4 : ONE wide Mac box with the title. No per-slot
+                       button chrome in this band — the user wanted a
+                       lighter look than boxed cells.
           slot 5  btn14 (HL_RIGHT): "2D"/"3D" view-toggle target.
           slot 6  btn15 (ENTER)   : "½" — offer/accept a draw.
           slot 7  btn16 (ESC)     : "⚑" — resign (routed through
@@ -1122,31 +1127,24 @@ class PilEngine:
           so HLSS treats short presses as a no-op (see input_processor).
           Press feedback still flashes the right edge of the bar; an
           accepted small UX quirk in exchange for a wider title.
-        - btn10 (slot 1) keeps the same physical position as before —
-          only the visual hint moved into the bar.
+        - btn10 (slot 1) opens the device menu; its chevron is the
+          firmware's (system zone), not drawn here.
         """
         title = view.get("title", "")
         view_label = "3D" if view.get("mode") == "2d" else "2D"
         y0, y1 = 4, 48
 
-        # ---- title bar (slots 0..4) -------------------------------------
-        bx0, _ = self._btn_cell(0)
+        # ---- title bar (slots 2..4; 0..1 are the device's) --------------
+        bx0, _ = self._btn_cell(self.SYSTEM_CELLS)
         _, bx1 = self._btn_cell(4)
         bx0, bx1 = round(bx0), round(bx1)
         # No shadow: this matches device_ui's local header (build_header),
         # which is the visual reference the user pointed at.
         self._mac_box(draw, (bx0, y0, bx1, y1), shadow=False, width=2)
-        # Down-chevron flagging the menu-trigger area.
-        cy = (y0 + y1) // 2
-        hx = bx0 + 16
-        draw.polygon([(hx - 7, cy - 4), (hx + 7, cy - 4), (hx, cy + 5)],
-                     fill=BLACK)
-        sep_x = bx0 + 34
-        draw.line([(sep_x, y0 + 6), (sep_x, y1 - 6)], fill=BLACK, width=1)
-        # Title — left-aligned just past the separator, vertically centred.
+        # Title — left-aligned, vertically centred.
         if title:
             f = self.f_mac_title
-            tx = sep_x + 10
+            tx = bx0 + 12
             max_w = bx1 - tx - 12
             fitted = self._fit(draw, title, f, max_w)
             ty = (y0 + y1) // 2 - f.size // 2 + 1
@@ -1163,31 +1161,21 @@ class PilEngine:
                              slot + 9, (label,) if label else None)
 
     def _top_bar(self, draw, title: str, font=None) -> None:
-        """Top strip = one instruction bar spanning the full 8-button width,
-        grid-aligned to the footer. Top physical buttons are btn9..btn16
-        (footer = btn1..btn8). Per the device button contract (docs/
-        INTERFACE_DESIGN.md §4) the LEFTMOST top key (btn9) is the only
-        device-local key in normal operation: a single press toggles the
-        device-local overlay, which takes over the WHOLE top row and the whole
-        screen; pressing it again hides the overlay and btn10..btn16 return to
-        the app. We can't draw the overlay, but we draw a small down-chevron +
-        separator at the btn9 position as its affordance; the rest of the bar
-        is instruction text. `font` overrides the title face (e.g. Chicago for
-        the new-game screen)."""
+        """Top strip = one instruction bar over top cells 2..7, grid-aligned
+        to the footer. Top physical buttons are btn9..btn16 (footer =
+        btn1..btn8). Per the device button contract (docs/
+        INTERFACE_DESIGN.md §4) cells 0..1 are the device's system zone:
+        the firmware draws the battery and the device-menu chevron there
+        over every frame, so the app leaves them blank. `font` overrides the
+        title face (e.g. Chicago for the new-game screen)."""
         font = font or self.f_mac
         y0, y1 = 4, 48
-        bx0, _ = self._btn_cell(0)
+        bx0, _ = self._btn_cell(self.SYSTEM_CELLS)
         _, bx1 = self._btn_cell(self._BTN_N - 1)
         bx0, bx1 = round(bx0), round(bx1)
         self._mac_box(draw, (bx0, y0, bx1, y1))
-        # menu-trigger hint: down-chevron + separator at the btn9 spot
-        cy = (y0 + y1) // 2
-        hx = bx0 + 16
-        draw.polygon([(hx - 7, cy - 4), (hx + 7, cy - 4), (hx, cy + 5)], fill=BLACK)
-        sep = bx0 + 34
-        draw.line([(sep, y0 + 6), (sep, y1 - 6)], fill=BLACK, width=1)
-        # instruction text fills the rest of the bar
-        tx = sep + 10
+        # instruction text fills the bar
+        tx = bx0 + 12
         draw.text((tx, y0 + 13),
                   self._fit(draw, title, font, bx1 - tx - 12),
                   fill=BLACK, font=font)

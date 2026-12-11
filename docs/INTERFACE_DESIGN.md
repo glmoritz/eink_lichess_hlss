@@ -115,10 +115,11 @@ Use the online converter <https://lvgl.io/tools/fontconverter> (or `lv_font_conv
   drop shadow** (a solid offset rectangle, *not* a blur — blurs dither badly on EPD).
   HLSS: `_mac_box(draw, box)`. Firmware: `mac_box(parent, x, y, w, h)` returns the white
   box; add children to it.
-- **Top bar** — the one *distinct* bar (Sargon's title bar). A full‑width `mac_box` with a
-  **down‑chevron + separator at the far‑left** (the device‑menu affordance, see §4) and a
-  Chicago title. HLSS: `_top_bar`. Firmware: `build_header`. This is the only prominent
-  bar on a screen; every other box stays plain/unintrusive.
+- **Top bar** — the one *distinct* bar (Sargon's title bar). A `mac_box` over top cells
+  **2..7** with a Chicago title. Cells 0..1 are the device's **system zone** (§4): the
+  firmware draws the battery and the device‑menu chevron there, on every screen. HLSS:
+  `_top_bar`. Firmware: `build_header`. This is the only prominent bar on a screen; every
+  other box stays plain/unintrusive.
 - **Footer / soft‑keys** — an 8‑cell strip on a **light deterministic‑gray band** carrying
   white `mac_box` key‑caps with Geneva labels, one cell per physical bottom button. Empty
   cells show the bare band. **Two‑line labels are supported and encouraged** where a caption
@@ -155,9 +156,10 @@ should assume.)
 
 - **Bottom row (8)** → **always the application's.** These are your context/action keys;
   label them in the footer (`_play_footer`). Forwarded to the active HLSS app.
-- **Top row, leftmost key** → **device‑local, always.** Never forwarded to the app. It is
-  the **device‑menu toggle** and the *only* key the application may not use.
-- **Top row, other 7 keys** → **the application's**, same as the bottom row. Use them.
+- **Top row, cells 0..1** → **the device's, always** (the system zone below). Cell 0
+  (btn9) has no key; cell 1 (btn10) is the **device‑menu toggle**, never forwarded to the
+  app.
+- **Top row, cells 2..7** → **the application's**, same as the bottom row. Use them.
 
 ### Pressing the leftmost top key → overlay ON
 
@@ -169,11 +171,25 @@ application sees none of the top row; the overlay owns navigation and actions.
 
 The overlay hides and the top row's other keys **return to the application**.
 
+### The system zone (device‑owned, always)
+
+Top cells **0..1** (x 0..199, rows 0..49 of the top strip) belong to the device on every
+screen, server frames included. The firmware (`sys_zone.c`) draws over whatever the frame
+has there:
+
+- cell 0 (btn9, no key): the battery — charge bar, percent, a bolt while charging, a USB
+  plug on external power when not charging;
+- cell 1 (btn10, the device‑menu key): the down‑chevron.
+
+It is framed like the apps' bars (2‑px `mac_box`, rows 4..48, cell edges x 6..198), so a
+bar starting at cell 2 reads as its neighbour. Firmware: `CONFIG_LLSS_SYSTEM_ZONE_WIDTH`
+(200).
+
 ### What screen designers must do
 
-- Draw the **down‑chevron affordance at the far‑left of the top bar** (`_top_bar` does this)
-  so the user always knows the leftmost key opens the device menu. Never put an app action
-  on the leftmost top cell.
+- **Leave top cells 0..1 blank**: start the top bar at cell 2 (`_top_bar`,
+  `SYSTEM_CELLS`). The device draws the battery and the chevron there; anything the app
+  draws is covered. Never put an app action on the two leftmost top cells.
 - You **may** use the other 7 top keys and all 8 bottom keys. Assume any of them can be
   *temporarily* taken away while the device overlay is open, and restored when it closes —
   design actions to be stateless across that, not mid‑gesture.
@@ -213,7 +229,7 @@ top row + screen, toggled by a single press of the leftmost key. The chevron's *
 
 - [ ] Pure 1‑bit B/W out (`finalize()` on HLSS; dither only where you mean it on firmware).
 - [ ] Chicago for chrome/headlines, Geneva for everything else. No third family. No AA.
-- [ ] One distinct top bar (`_top_bar`), chevron at far‑left, everything else plain.
-- [ ] Leftmost top cell left free for the device menu; labels aligned to `_btn_cell`.
+- [ ] One distinct top bar (`_top_bar`) over cells 2..7, everything else plain.
+- [ ] Top cells 0..1 left blank (the device's system zone); labels aligned to `_btn_cell`.
 - [ ] Footer key‑caps over their physical buttons; two‑line labels where useful.
 - [ ] Piece sprites never resized.
