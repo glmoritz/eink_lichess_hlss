@@ -1,7 +1,7 @@
 """Per-instance PLAY-screen view mode (in-memory, not persisted).
 
 The device toggles between board renderings (currently 3D perspective and
-2D top-down) via HL_LEFT on the top button strip. State lives only in
+2D top-down) via BTN_14 on the top button strip. State lives only in
 this process — restarting HLSS resets everyone to the 3D default. The
 trade-off is intentional: we don't want a migration for an ephemeral UI
 preference, and the device repaints on the next /state heartbeat anyway.

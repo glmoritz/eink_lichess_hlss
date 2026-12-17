@@ -252,6 +252,16 @@ class ButtonType(enum.Enum):
     BTN_6 = "BTN_6"
     BTN_7 = "BTN_7"
     BTN_8 = "BTN_8"
+    # Top row, contract v2 (hlss.buttons). BTN_9 has no key and BTN_10 is the
+    # device's menu key, so neither ever reaches the app.
+    BTN_11 = "BTN_11"
+    BTN_12 = "BTN_12"
+    BTN_13 = "BTN_13"
+    BTN_14 = "BTN_14"
+    BTN_15 = "BTN_15"
+    BTN_16 = "BTN_16"
+    # Contract v1 labels: only in input_events rows stored before v2 (the
+    # Postgres enum cannot drop them). Nothing sends or handles them now.
     ENTER = "ENTER"
     ESC = "ESC"
     HL_LEFT = "HL_LEFT"

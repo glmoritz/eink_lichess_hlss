@@ -278,22 +278,37 @@ class PilEngine:
     def _player_box(self, img: Image.Image, draw: ImageDraw.ImageDraw, box,
                     name: str, captured: list, adv: str = "",
                     move: Optional[tuple] = None,
-                    text_lines: Optional[list[str]] = None) -> None:
+                    text_lines: Optional[list[str]] = None,
+                    active: bool = False) -> None:
         """Compact side box hugging a board wedge. Geneva is fixed-width, so
         everything is laid out multiline to fit the narrow column: the name
         wraps (<=2 lines), captured pieces wrap into a glyph grid, and the
         bottom shows either `text_lines` (e.g. game-over summary) or a `move`
-        = (prefix, san, white) drawn with a NATIVE 2D piece sprite."""
+        = (prefix, san, white) drawn with a NATIVE 2D piece sprite.
+
+        ``active`` marks the side to move: its name bar is inverted, the way
+        a Mac shows the active window. (This replaced the old top-bar title
+        "X jogando ...", which sat over a physical key.)"""
         x0, y0, x1, y1 = box
         self._mac_box(draw, box)
         pad, lh = 5, 16
         iw = x1 - x0 - 2 * pad
         left = x0 + pad
         yy = y0 + pad
-        # name — wrapped, up to 2 lines
-        for ln in self._wrap(draw, name or "—", self.f_mac, iw, max_lines=2):
-            self.text(draw, (left, yy), ln, self.f_mac)
+        # name — wrapped, up to 2 lines; inverted for the side to move
+        name_lines = self._wrap(draw, name or "—", self.f_mac, iw, max_lines=2)
+        if active:
+            draw.rectangle([x0 + 2, y0 + 2, x1 - 2, yy + lh * len(name_lines) + 1],
+                           fill=BLACK)
+        for ln in name_lines:
+            if active:
+                t = self._lat1(ln) if self._is_bitmap(self.f_mac) else ln
+                draw.text((left, yy), t, fill=WHITE, font=self.f_mac)
+            else:
+                self.text(draw, (left, yy), ln, self.f_mac)
             yy += lh
+        if active:
+            yy += 3
         # material advantage "+N"
         if adv:
             self.text(draw, (left, yy), adv, self.f_mac_small)
@@ -701,9 +716,48 @@ class PilEngine:
             draw.rectangle([x0 + 3, y0 + 3, x1 + 3, y1 + 3], fill=BLACK)
         draw.rectangle([x0, y0, x1, y1], fill=WHITE, outline=BLACK, width=width)
 
-    def _draw_flag(self, draw, x, y) -> None:
-        draw.line([(x, y), (x, y + 16)], fill=BLACK, width=2)
-        draw.polygon([(x + 2, y), (x + 13, y + 4), (x + 2, y + 8)], fill=BLACK)
+    def _draw_flag(self, draw, x, y, color=BLACK) -> None:
+        draw.line([(x, y), (x, y + 16)], fill=color, width=2)
+        draw.polygon([(x + 2, y), (x + 13, y + 4), (x + 2, y + 8)], fill=color)
+
+    def _draw_chevron(self, draw, cx, cy, up: bool, color=BLACK) -> None:
+        """The device-menu chevron, drawn procedurally (no font has it at
+        1 bpp): a 12x7 V, 3 px thick. ``up`` flips it (menu open)."""
+        dy = -3 if up else 3
+        draw.line([(cx - 6, cy - dy), (cx, cy + dy), (cx + 6, cy - dy)],
+                  fill=color, width=3, joint="curve")
+
+    # Key-cap icons. Labels are matched exactly; "<text> ▾" / "<text> ▴" is a
+    # caption followed by the menu chevron (closed / open).
+    _ICON_FLAG = ("⚑", "⚐")
+    _ICON_PREV = "◀"
+    _ICON_NEXT = "▶"
+    _CHEVRON_DOWN = "▾"
+    _CHEVRON_UP = "▴"
+
+    def _draw_key_icon(self, draw, label: str, cx: float, cy: float, color) -> bool:
+        """Draw an icon label centred on (cx, cy). False if not an icon."""
+        if label in self._ICON_FLAG:
+            self._draw_flag(draw, int(cx - 6), int(cy - 8), color)
+        elif label == self._ICON_PREV:
+            draw.polygon([(cx + 6, cy - 9), (cx + 6, cy + 9), (cx - 7, cy)], fill=color)
+        elif label == self._ICON_NEXT:
+            draw.polygon([(cx - 6, cy - 9), (cx - 6, cy + 9), (cx + 7, cy)], fill=color)
+        elif label.endswith((self._CHEVRON_DOWN, self._CHEVRON_UP)):
+            text = label[:-1].strip()
+            f = self.f_mac_title
+            tw = self.text_w(draw, text, f)
+            total = tw + 6 + 12
+            # +5: keep the caption clear of the key number (top-left corner)
+            x = cx - total / 2 + 5
+            bb = draw.textbbox((0, 0), text, font=f)
+            draw.text((x - bb[0], cy - (bb[3] - bb[1]) / 2 - bb[1]), text,
+                      fill=color, font=f)
+            self._draw_chevron(draw, int(x + tw + 6 + 6), int(cy),
+                               up=label.endswith(self._CHEVRON_UP), color=color)
+        else:
+            return False
+        return True
 
     def _mac_button(self, img, draw, box, index: int, token,
                     pressed: bool = False) -> None:
@@ -726,11 +780,22 @@ class PilEngine:
             text_color = BLACK
         draw.text((x0 + 4, y0 + 2), str(index), fill=text_color, font=self.f_mac_small)
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        if any(ord(ch) > 0x2000 for ch in label):     # flag / icon glyph
-            # In pressed mode the black flag would vanish into the black bg;
-            # skip the glyph — index + the cell highlight already say "pressed".
-            if not pressed:
-                self._draw_flag(draw, int(cx - 6), int(cy - 8))
+        if self._draw_key_icon(draw, label, cx, cy, text_color):
+            return
+        if "\n" in label:
+            # Two-line caption (INTERFACE_DESIGN §3): Geneva 12, centred, kept
+            # clear of the key number in the top-left corner.
+            f = self.f_mac_small
+            lines = label.split("\n")[:2]
+            lh = 13
+            ty = cy - lh * len(lines) / 2 + 1
+            for ln in lines:
+                ln = self._fit(draw, ln, f, (x1 - x0) - 28)
+                if self._is_bitmap(f):
+                    ln = self._lat1(ln)
+                w = self.text_w(draw, ln, f)
+                draw.text((cx - w / 2, ty), ln, fill=text_color, font=f)
+                ty += lh
             return
         if is_move and self._san2d_lead(label):        # move w/ a piece -> 2D sprite
             if not pressed:
@@ -785,6 +850,10 @@ class PilEngine:
 
         Both modes share the top button strip and 8-button Mac footer.
         """
+        # BTN_14 names the view it switches to.
+        view = dict(view)
+        view["top_keys"] = {**(view.get("top_keys") or {}),
+                            5: "3D" if view.get("mode") == "2d" else "2D"}
         if view.get("mode") == "2d":
             return self._render_play_2d(view)
         return self._render_play_3d(view)
@@ -879,7 +948,7 @@ class PilEngine:
 
         b = view.get("buttons", [])
 
-        # ---- top strip: 4 corner action buttons + title ----
+        # ---- top strip: the six app keys ----
         self._play_top_strip(img, draw, view)
 
         # ---- player boxes: opponent (left wedge) + me (right wedge). Short &
@@ -894,7 +963,8 @@ class PilEngine:
                          view.get("adversary_captured", []),
                          view.get("adversary_adv", ""),
                          move=("Últ:", last_san or "",
-                               view.get("last_move_white", False)))
+                               view.get("last_move_white", False)),
+                         active=view.get("turn") == "opponent")
 
         plines = view.get("preview_lines")
         if plines:
@@ -907,7 +977,8 @@ class PilEngine:
                          view.get("user_name", ""),
                          view.get("user_captured", []),
                          view.get("user_adv", ""),
-                         move=me_move, text_lines=me_text)
+                         move=me_move, text_lines=me_text,
+                         active=view.get("turn") == "me")
 
         # ---- bottom footer: physical buttons B1..B8 ----
         self._play_footer(img, draw, b)
@@ -998,14 +1069,20 @@ class PilEngine:
                 self.text_centered(draw, cx, by1 + 3, str(fl_lab[dc]),
                                    self.f_mac_small)
 
-        # 7) Top strip — 4 corner action buttons + title
+        # 7) Top strip — the six app keys
         b = view.get("buttons", [])
         self._play_top_strip(img, draw, view)
 
         # 8) Right info column: opponent header, moves list, "Sua jogada"
         px0, px1 = bx1 + 18, self.width - 12
-        self._play_2d_opponent_block(img, draw, view, px0, 60, px1, 116)
-        self._play_2d_moves_block(img, draw, view, px0, 124, px1, 348)
+        # Whose turn / result: the old top-bar title, now beside the board.
+        status = view.get("title", "")
+        if status:
+            self.text(draw, (px0 + 4, 60),
+                      self._fit(draw, status, self.f_mac_title, px1 - px0 - 8),
+                      self.f_mac_title)
+        self._play_2d_opponent_block(img, draw, view, px0, 88, px1, 144)
+        self._play_2d_moves_block(img, draw, view, px0, 152, px1, 348)
         self._play_2d_preview_block(img, draw, view, px0, 356, px1, 422)
 
         # 9) Bottom footer (same as 3D path)
@@ -1107,58 +1184,145 @@ class PilEngine:
         x0 = self._BTN_GAP + i * (bw + self._BTN_GAP)
         return x0, x0 + bw
 
-    def _play_top_strip(self, img, draw, view: dict) -> None:
-        """PLAY-screen top strip — 8 slots = btn9..btn16 (left to right).
+    def _app_top_strip(self, img, draw, keys: dict, open_slots=()) -> None:
+        """Top strip of an app screen: one key-cap per app key, nothing else.
 
-        Layout (clean Mac-style, mirrors the local device_ui header):
-          slots 0..1 : the device's system zone (battery + device-menu
-                       chevron), drawn by the firmware over the frame.
-                       Left blank here.
-          slots 2..4 : ONE wide Mac box with the title. No per-slot
-                       button chrome in this band — the user wanted a
-                       lighter look than boxed cells.
-          slot 5  btn14 (HL_RIGHT): "2D"/"3D" view-toggle target.
-          slot 6  btn15 (ENTER)   : "½" — offer/accept a draw.
-          slot 7  btn16 (ESC)     : "⚑" — resign (routed through
-                                    _draw_flag's procedural glyph).
+        ``keys`` maps a top slot (2..7 = BTN_11..BTN_16) to its label; a
+        missing or blank label leaves the cell empty (that key does nothing
+        here). Slots 0..1 are the device's system zone (battery + chevron),
+        drawn by the firmware over the frame, so they are never drawn here.
+        Every label sits over its own physical key (INTERFACE_DESIGN §4):
+        no title bar covers a key any more.
 
-        Notes:
-        - btn13 (HL_LEFT, slot 4) sits under the title-bar visually,
-          so HLSS treats short presses as a no-op (see input_processor).
-          Press feedback still flashes the right edge of the bar; an
-          accepted small UX quirk in exchange for a wider title.
-        - btn10 (slot 1) opens the device menu; its chevron is the
-          firmware's (system zone), not drawn here.
+        ``open_slots`` are drawn inverted: the key whose menu is open, the
+        same "down" look the device uses for its own chevron.
         """
-        title = view.get("title", "")
-        view_label = "3D" if view.get("mode") == "2d" else "2D"
         y0, y1 = 4, 48
-
-        # ---- title bar (slots 2..4; 0..1 are the device's) --------------
-        bx0, _ = self._btn_cell(self.SYSTEM_CELLS)
-        _, bx1 = self._btn_cell(4)
-        bx0, bx1 = round(bx0), round(bx1)
-        # No shadow: this matches device_ui's local header (build_header),
-        # which is the visual reference the user pointed at.
-        self._mac_box(draw, (bx0, y0, bx1, y1), shadow=False, width=2)
-        # Title — left-aligned, vertically centred.
-        if title:
-            f = self.f_mac_title
-            tx = bx0 + 12
-            max_w = bx1 - tx - 12
-            fitted = self._fit(draw, title, f, max_w)
-            ty = (y0 + y1) // 2 - f.size // 2 + 1
-            self.text(draw, (tx, ty), fitted, f)
-
-        # ---- action buttons (slots 5..7) --------------------------------
-        # _mac_button skips slots whose token has no label; the "⚑" label
-        # (ord > 0x2000) is routed through _draw_flag instead of the
-        # Geneva bitmap font.
-        for slot, label in ((5, view_label), (6, "½"), (7, "⚑")):
+        for slot in range(self.SYSTEM_CELLS, self._BTN_N):
+            label = keys.get(slot)
+            if not (label and label.strip()):
+                continue
             x0, x1 = self._btn_cell(slot)
-            self._mac_button(img, draw,
-                             (round(x0), y0, round(x1), y1),
-                             slot + 9, (label,) if label else None)
+            self._mac_button(img, draw, (round(x0), y0, round(x1), y1),
+                             slot + 9, (label,), pressed=slot in open_slots)
+
+    def _play_top_strip(self, img, draw, view: dict) -> None:
+        """PLAY top strip: the keys the view builder chose (view["top_keys"],
+        slot -> label; see RendererService._build_play_view)."""
+        self._app_top_strip(img, draw, view.get("top_keys") or {})
+
+    @staticmethod
+    def new_match_top_keys(primary_action: str = "",
+                           secondary_action: str = "") -> dict:
+        """NEW_MATCH top row: games menu + ◀/▶, and accept/decline on
+        BTN_15/BTN_16 while a challenge is shown."""
+        keys = {2: "Jogos ▾", 3: "◀", 4: "▶"}
+        if primary_action and primary_action.strip():
+            keys[6] = primary_action
+        if secondary_action and secondary_action.strip():
+            keys[7] = secondary_action
+        return keys
+
+    def _window_title(self, draw, span, title: str, right: str = "") -> None:
+        """Mac window title bar inside a mac_box: Chicago title on a band of
+        horizontal stripes (the active-window look), then a 1-px rule.
+        ``span`` = (x0, y0, x1) of the box; the bar is 32 px tall."""
+        x0, y0, x1 = span
+        ty0, ty1 = y0 + 2, y0 + 32
+        for y in range(ty0 + 6, ty1 - 5, 3):
+            draw.line([(x0 + 6, y), (x1 - 6, y)], fill=BLACK, width=1)
+        f = self.f_mac_title
+        title = self._fit(draw, title, f, (x1 - x0) - 160)
+        tw = self.text_w(draw, title, f)
+        cx = (x0 + x1) // 2
+        draw.rectangle([cx - tw // 2 - 10, ty0 + 2, cx + tw // 2 + 10, ty1 - 2], fill=WHITE)
+        self.text_centered(draw, cx, ty0 + 6, title, f)
+        if right:
+            rw = self.text_w(draw, right, self.f_mac_small)
+            draw.rectangle([x1 - rw - 22, ty0 + 2, x1 - 6, ty1 - 2], fill=WHITE)
+            self.text(draw, (x1 - rw - 14, ty0 + 9), right, self.f_mac_small)
+        draw.line([(x0, ty1), (x1, ty1)], fill=BLACK, width=1)
+
+    @staticmethod
+    def games_menu_top_keys(page: int, pages: int) -> dict:
+        """Games-menu top row: the menu key drawn open (▴), and ◀/▶ only
+        when there is a page to go to."""
+        keys = {2: "Jogos ▴"}
+        if page > 0:
+            keys[3] = "◀"
+        if page < pages - 1:
+            keys[4] = "▶"
+        return keys
+
+    def render_games_menu(self, entries: list[dict], page: int, pages: int) -> bytes:
+        """The "Jogos" menu (services/games_menu.py): a Mac window over the
+        gray desktop, listing the games of this page against the bottom key
+        that opens each one.
+
+        entries: up to 6 dicts with name, side ("Brancas"/"Pretas"),
+        status (long, for the row), short (for the key-cap), current (bool).
+        Key 7 is "Novo jogo", key 8 "Fechar"; the menu key (BTN_11) is drawn
+        pressed, the way the device shows its open chevron.
+        """
+        img = self._canvas()
+        draw = ImageDraw.Draw(img)
+
+        # 50 % desktop behind the window (INTERFACE_DESIGN §1)
+        gray = self._gray_pattern()
+        img.paste(gray.crop((0, 52, self.width, 424)), (0, 52))
+
+        self._app_top_strip(img, draw, self.games_menu_top_keys(page, pages),
+                            open_slots=(2,))
+
+        wx0, wy0, wx1, wy1 = 40, 62, 757, 414
+        self._mac_box(draw, (wx0, wy0, wx1, wy1), width=2)
+        self._window_title(draw, (wx0, wy0, wx1), "Jogos",
+                           right=f"{page + 1}/{pages}" if pages > 1 else "")
+
+        rows = list(entries[:6]) + [{"name": "Novo jogo", "new": True}]
+        ry, rh = wy0 + 40, 43
+        for i, e in enumerate(rows):
+            y = ry + i * rh
+            if i:
+                draw.line([(wx0 + 12, y - 3), (wx1 - 12, y - 3)], fill=BLACK, width=1)
+            # key number, boxed like a key-cap: "press this key"
+            kx = wx0 + 14
+            draw.rectangle([kx, y + 4, kx + 26, y + 30], outline=BLACK, width=2)
+            self.text_centered(draw, kx + 13, y + 9, str(i + 1), self.f_mac)
+            nx = kx + 40
+            if e.get("new"):
+                self.text(draw, (nx, y + 7), "Novo jogo", self.f_mac_title)
+                continue
+            name = self._fit(draw, e.get("name", "—"), self.f_mac_title, 330)
+            self.text(draw, (nx, y + 7), name, self.f_mac_title)
+            info = "  •  ".join(t for t in (e.get("side"), e.get("status")) if t)
+            self.text(draw, (nx + 345, y + 10),
+                      self._fit(draw, info, self.f_mac, wx1 - (nx + 345) - 70),
+                      self.f_mac)
+            if e.get("current"):
+                # "you are here": an inverted tag at the row's end
+                tag = "atual"
+                tw = self.text_w(draw, tag, self.f_mac_small)
+                draw.rectangle([wx1 - tw - 26, y + 7, wx1 - 14, y + 27], fill=BLACK)
+                t = self._lat1(tag) if self._is_bitmap(self.f_mac_small) else tag
+                draw.text((wx1 - tw - 20, y + 10), t, fill=WHITE, font=self.f_mac_small)
+
+        self._play_footer(img, draw, self.games_menu_footer(entries))
+        return self.finalize(img)
+
+    @staticmethod
+    def games_menu_footer(entries: list[dict]) -> list:
+        """Footer tokens of the games menu: 1..6 the games (two-line caps),
+        7 "Novo jogo", 8 "Fechar"."""
+        tokens: list = [None] * 8
+        for i, e in enumerate(entries[:6]):
+            tokens[i] = (f"{e.get('key_name') or e.get('name', '')}\n{e.get('short', '')}",)
+        tokens[6] = ("Novo\njogo",)
+        tokens[7] = ("Fechar",)
+        return tokens
+
+    def render_games_menu_pressed_strip(self, entries: list[dict]) -> Optional[bytes]:
+        return self.render_pressed_footer_strip(self.games_menu_footer(entries))
 
     def _top_bar(self, draw, title: str, font=None) -> None:
         """Top strip = one instruction bar over top cells 2..7, grid-aligned
@@ -1235,47 +1399,45 @@ class PilEngine:
                                 card_sub: str, primary_action: str,
                                 secondary_action: str, helper_text: str,
                                 button_labels: list[str]) -> bytes:
-        """Vintage-Mac new-game screen: the same chevron-menu top bar + 8-button
-        footer as PLAY, with a centred Mac dialog box showing the current
-        selection (adversary + color). The create action is a real physical
-        button (BTN_5, shown in the footer) — there is no fake on-screen send
-        button. ``mode="incoming"`` shows an accept/decline challenge dialog.
-        Output is pure 1bpp B/W."""
+        """Vintage-Mac new-game screen: the shared app top row + 8-button
+        footer, with a centred Mac window showing the current selection
+        (adversary + color). The create action is a real physical button
+        (BTN_5, shown in the footer) — there is no fake on-screen send
+        button. ``mode="incoming"`` shows an accept/decline challenge
+        dialog, on BTN_15/BTN_16. Output is pure 1bpp B/W."""
         img = self._canvas()
         draw = ImageDraw.Draw(img)
 
-        # top instruction bar (with hidden-menu chevron hint), same as PLAY
-        self._top_bar(draw, card_title or "Novo jogo", font=self.f_mac_title)
+        self._app_top_strip(img, draw, self.new_match_top_keys(primary_action,
+                                                               secondary_action))
 
-        # ---- centred Mac dialog box ----
-        bx0, by0, bx1, by1 = 150, 116, 650, 356
+        # ---- centred Mac window: title bar + selection ----
+        bx0, by0, bx1, by1 = 150, 100, 650, 356
         self._mac_box(draw, (bx0, by0, bx1, by1), width=2)
         cxc = (bx0 + bx1) // 2
         inner = bx1 - bx0 - 48
+        self._window_title(draw, (bx0, by0, bx1), card_title or "Novo jogo")
 
         # selected adversary (big Chicago) + sub line (Geneva)
-        self.text_centered(draw, cxc, by0 + 30,
+        self.text_centered(draw, cxc, by0 + 64,
                            self._fit(draw, card_main or "—", self.f_mac_title, inner),
                            self.f_mac_title)
         if card_sub and card_sub.strip():
-            self.text_centered(draw, cxc, by0 + 80,
+            self.text_centered(draw, cxc, by0 + 108,
                                self._fit(draw, card_sub, self.f_mac, inner), self.f_mac)
 
         # divider
-        draw.line([(bx0 + 24, by0 + 118), (bx1 - 24, by0 + 118)], fill=BLACK, width=1)
+        draw.line([(bx0 + 24, by0 + 146), (bx1 - 24, by0 + 146)], fill=BLACK, width=1)
 
-        # action hint inside the dialog
+        # action hint inside the dialog, naming the labelled key
         if primary_action and primary_action.strip():
-            # incoming challenge: accept/decline via ENTER/ESC
-            self.text_centered(draw, cxc, by1 - 86,
-                               "ENTER: " + primary_action, self.f_mac)
+            self.text_centered(draw, cxc, by1 - 80,
+                               f"{primary_action}: botão 15", self.f_mac)
             if secondary_action and secondary_action.strip():
-                self.text_centered(draw, cxc, by1 - 58,
-                                   "ESC: " + secondary_action, self.f_mac)
+                self.text_centered(draw, cxc, by1 - 54,
+                                   f"{secondary_action}: botão 16", self.f_mac)
         else:
-            # create mode: point at the real button
-            self.text_centered(draw, cxc, by1 - 70,
-                               "Criar jogo:  botão 5  ou  ENTER", self.f_mac)
+            self.text_centered(draw, cxc, by1 - 66, "Criar jogo: botão 5", self.f_mac)
 
         if helper_text and helper_text.strip():
             self.text_centered(draw, self.width // 2, by1 + 18,

@@ -24,10 +24,14 @@ class ButtonType(str, Enum):
     BTN_6 = "BTN_6"
     BTN_7 = "BTN_7"
     BTN_8 = "BTN_8"
-    ENTER = "ENTER"
-    ESC = "ESC"
-    HL_LEFT = "HL_LEFT"
-    HL_RIGHT = "HL_RIGHT"
+    # Top row (hlss.buttons). BTN_9 has no key and BTN_10 is the device's
+    # menu key, so neither ever reaches the app.
+    BTN_11 = "BTN_11"
+    BTN_12 = "BTN_12"
+    BTN_13 = "BTN_13"
+    BTN_14 = "BTN_14"
+    BTN_15 = "BTN_15"
+    BTN_16 = "BTN_16"
 
 
 class InputEventType(str, Enum):

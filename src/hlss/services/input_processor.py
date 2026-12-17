@@ -4,13 +4,14 @@ Input processor service for handling device button events.
 
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 import chess
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from hlss import buttons
 from hlss.models import (
     Adversary,
     ButtonType,
@@ -23,6 +24,7 @@ from hlss.models import (
     ScreenType,
 )
 from hlss.schemas import MoveState, MoveStateStep
+from hlss.services import games_menu
 from hlss.services.backends import BACKEND_LOCAL, is_local, local_backend
 from hlss.services.lichess import LichessService
 from hlss.services.move_selection import MoveSelectionHelper
@@ -34,6 +36,12 @@ from hlss.services.new_match_state import (
     load_new_match_state,
     serialize_new_match_state,
 )
+
+
+# Games-menu keys: BTN_1..BTN_6 pick the game shown on that key.
+MENU_GAME_KEYS: dict[ButtonType, int] = {
+    ButtonType(f"BTN_{i + 1}"): i for i in range(6)
+}
 
 
 @dataclass
@@ -114,30 +122,29 @@ class InputProcessorService:
         Returns:
             Tuple of (state_changed, error_message)
         """
-        # PLAY-screen top-button overrides (rev 2026-06-30, after the
-        # Mac-bar top-strip redesign):
-        #   HL_RIGHT (slot 5/btn14) : toggle board view mode 3D <-> 2D.
-        #   HL_LEFT  (slot 4/btn13) : no-op — sits under the title bar.
-        #   ENTER / ESC : short press still routes to _handle_play_input
-        #                 (move-composition); long press is intercepted
-        #                 upstream in receive_instance_input for draw /
-        #                 resign.
-        if instance.current_screen == ScreenType.PLAY:
-            if button == ButtonType.HL_RIGHT:
-                from hlss.services import refresh_state, view_state
-                view_state.toggle(instance.id)
-                # 3D <-> 2D is a wholesale layout change; ghosting from a
-                # partial refresh leaves obvious phantom pieces.
-                refresh_state.mark(instance.id)
-                return True, None
-            if button == ButtonType.HL_LEFT:
-                return False, None
+        # The games menu (BTN_11) works like the device chevron: while it is
+        # open it owns every app key, whatever screen it covers.
+        if games_menu.is_open(instance.id):
+            return self._handle_games_menu_input(instance, button)
 
-        # Handle navigation buttons (non-PLAY screens)
-        if button == ButtonType.HL_LEFT:
-            return self._navigate_screen(instance, -1)
-        elif button == ButtonType.HL_RIGHT:
-            return self._navigate_screen(instance, 1)
+        # Top-row roles shared by every screen (hlss.buttons):
+        #   BTN_11 games menu, BTN_12/BTN_13 previous/next game.
+        if button == buttons.APP_MENU:
+            if not self._can_leave_setup(instance):
+                return False, "Configure an account first"
+            return self._open_games_menu(instance)
+        if button in (buttons.PREV, buttons.NEXT):
+            if not self._can_leave_setup(instance):
+                return False, "Configure an account first"
+            return self._navigate_screen(instance, -1 if button == buttons.PREV else 1)
+
+        if instance.current_screen == ScreenType.PLAY and button == buttons.VIEW:
+            from hlss.services import refresh_state, view_state
+            view_state.toggle(instance.id)
+            # 3D <-> 2D is a wholesale layout change; ghosting from a
+            # partial refresh leaves obvious phantom pieces.
+            refresh_state.mark(instance.id)
+            return True, None
 
         # Handle screen-specific buttons
         if instance.current_screen == ScreenType.SETUP:
@@ -149,29 +156,33 @@ class InputProcessorService:
 
         return False, None
 
-    def _navigate_screen(self, instance: Instance, direction: int) -> tuple[bool, Optional[str]]:
-        """Navigate between screens."""
-        screens = [ScreenType.NEW_MATCH, ScreenType.PLAY]
+    @staticmethod
+    def _can_leave_setup(instance: Instance) -> bool:
+        return not (
+            instance.current_screen == ScreenType.SETUP
+            and instance.needs_configuration
+        )
 
-        if instance.current_screen == ScreenType.SETUP:
-            # Can't navigate from setup until configured
-            if instance.needs_configuration:
-                return False, "Configure an account first"
+    def navigable_games(self, instance: Instance, sync: bool = True) -> list[Game]:
+        """Games the user can switch to: the unfinished ones plus any that
+        changed in the last two days, oldest first. Shared by the ◀/▶ cycle
+        and the games menu, so both show the same games in the same order.
 
-        # Build navigation targets: start with NEW_MATCH, then one entry per active game
-        targets: list[str] = ["new_match"]
+        With ``sync``, Lichess games are re-synced first (at most every 30 s).
+        That is skipped while the current game is local (Stockfish AI / local
+        human match): the sync hits the network (get_ongoing_games + per-game
+        streams) and would add the multi-second latency local play exists to
+        avoid. A tokenless local account is already a no-op inside sync.
+        """
+        if not instance.linked_account_id:
+            return []
 
-        # Sync active games if not synced in the last 30 seconds. Skip entirely
-        # while the current game is local (Stockfish AI / local human match):
-        # the Lichess sync hits the network (get_ongoing_games + per-game
-        # streams) and would impose the multi-second latency local play exists
-        # to avoid. A tokenless local account is already a no-op inside sync.
         cur_game = (
             self.db.get(Game, instance.current_game_id)
             if instance.current_game_id
             else None
         )
-        if instance.linked_account_id and not (cur_game and is_local(cur_game)):
+        if sync and not (cur_game and is_local(cur_game)):
             account = self.db.get(LichessAccount, instance.linked_account_id)
             if account:
                 now = datetime.utcnow()
@@ -185,11 +196,8 @@ class InputProcessorService:
                         # Don't block navigation on sync failures
                         pass
 
-        from datetime import timedelta
-
-        # Get current active games for this account
         cutoff = datetime.utcnow() - timedelta(days=2)
-        games = (
+        return (
             self.db.query(Game)
             .filter(Game.account_id == instance.linked_account_id)
             .filter(
@@ -200,35 +208,81 @@ class InputProcessorService:
             .all()
         )
 
-        for g in games:
-            targets.append(g.id)
+    def _show_new_match(self, instance: Instance) -> None:
+        instance.current_screen = ScreenType.NEW_MATCH
+        instance.current_game_id = None
 
-        # Determine current position in targets
-        if instance.current_screen == ScreenType.NEW_MATCH:
-            current_key = "new_match"
-        elif instance.current_screen == ScreenType.PLAY and instance.current_game_id:
+    def _show_game(self, instance: Instance, game_id: str) -> None:
+        instance.current_screen = ScreenType.PLAY
+        instance.current_game_id = game_id
+
+    def _navigate_screen(self, instance: Instance, direction: int) -> tuple[bool, Optional[str]]:
+        """◀/▶: step through "Novo jogo" and every navigable game, wrapping."""
+        targets: list[str] = ["new_match"] + [g.id for g in self.navigable_games(instance)]
+
+        current_key = "new_match"
+        if instance.current_screen == ScreenType.PLAY and instance.current_game_id in targets:
             current_key = instance.current_game_id
-            if current_key not in targets:
-                current_key = "new_match"
-        else:
-            current_key = "new_match"
+        idx = targets.index(current_key)
 
-        try:
-            idx = targets.index(current_key)
-        except ValueError:
-            idx = 0
-
-        new_idx = (idx + direction) % len(targets)
-        new_key = targets[new_idx]
-
+        new_key = targets[(idx + direction) % len(targets)]
         if new_key == "new_match":
-            instance.current_screen = ScreenType.NEW_MATCH
-            instance.current_game_id = None
+            self._show_new_match(instance)
         else:
-            instance.current_screen = ScreenType.PLAY
-            instance.current_game_id = new_key
-
+            self._show_game(instance, new_key)
         self.db.commit()
+        return True, None
+
+    def _open_games_menu(self, instance: Instance) -> tuple[bool, Optional[str]]:
+        """Open the games menu on the page holding the current game."""
+        from hlss.services import refresh_state
+
+        games = self.navigable_games(instance)
+        ids = [g.id for g in games]
+        start = 0
+        if instance.current_game_id in ids:
+            start = games_menu.page_of(ids.index(instance.current_game_id))
+        games_menu.open_menu(instance.id, start)
+        # The menu replaces the whole screen: a partial refresh would ghost.
+        refresh_state.mark(instance.id)
+        return True, None
+
+    def _handle_games_menu_input(
+        self, instance: Instance, button: ButtonType
+    ) -> tuple[bool, Optional[str]]:
+        """Keys while the games menu is open (see services/games_menu.py)."""
+        from hlss.services import refresh_state
+
+        if button in (buttons.APP_MENU, ButtonType.BTN_8):
+            games_menu.close(instance.id)
+            refresh_state.mark(instance.id)
+            return True, None
+
+        # The list was built (and synced) when the menu opened; re-reading it
+        # without a sync keeps key N pointing at the game drawn on key N.
+        games = self.navigable_games(instance, sync=False)
+        pages = games_menu.page_count(len(games))
+        cur = min(games_menu.page(instance.id), pages - 1)
+
+        if button in (buttons.PREV, buttons.NEXT):
+            new = cur + (-1 if button == buttons.PREV else 1)
+            if not 0 <= new < pages:
+                return False, None
+            games_menu.set_page(instance.id, new)
+            return True, None
+
+        if button == ButtonType.BTN_7:
+            self._show_new_match(instance)
+        else:
+            slot = MENU_GAME_KEYS.get(button)
+            index = None if slot is None else cur * games_menu.GAMES_PER_PAGE + slot
+            if index is None or index >= len(games):
+                return False, None
+            self._show_game(instance, games[index].id)
+
+        games_menu.close(instance.id)
+        self.db.commit()
+        refresh_state.mark(instance.id)
         return True, None
 
     def _handle_setup_input(
@@ -265,7 +319,7 @@ class InputProcessorService:
 
             lichess = LichessService(account.api_token)
 
-            if button == ButtonType.ENTER:
+            if button == buttons.ACCEPT:
                 success = lichess.accept_challenge(incoming.lichess_challenge_id)
                 if not success:
                     return False, "Failed to accept challenge"
@@ -278,7 +332,7 @@ class InputProcessorService:
                     pass
                 return True, "Challenge accepted"
 
-            if button == ButtonType.ESC:
+            if button == buttons.DECLINE:
                 success = lichess.decline_challenge(incoming.lichess_challenge_id)
                 if not success:
                     return False, "Failed to decline challenge"
@@ -291,7 +345,7 @@ class InputProcessorService:
 
         # BTN_1 - Previous adversary   BTN_8 - Next adversary
         # BTN_3 - Previous color       BTN_6 - Next color
-        # BTN_5 / ENTER - Create match (the on-screen "create" button is BTN_5)
+        # BTN_5 - Create match (labelled "Criar" in the footer)
         state = load_new_match_state(instance)
 
         if button == ButtonType.BTN_1:
@@ -306,11 +360,8 @@ class InputProcessorService:
         if button == ButtonType.BTN_6:
             return self._cycle_color(instance, state, direction=1)
 
-        if button in (ButtonType.BTN_5, ButtonType.ENTER):
+        if button == ButtonType.BTN_5:
             return self._create_new_match(instance, state)
-
-        if button == ButtonType.ESC:
-            return False, None
 
         return False, None
 
@@ -1176,10 +1227,10 @@ class InputProcessorService:
         instance: Instance,
         button: ButtonType,
     ) -> Optional[str]:
-        """Decide whether a PLAY-screen short press of ENTER/ESC should be
+        """Decide whether a PLAY-screen short press of BTN_15/BTN_16 should be
         swallowed and echoed back as an on-device "hold the button" hint.
 
-        Draw (ENTER) and resign (ESC) are deliberate, game-altering actions, so
+        Draw (BTN_15) and resign (BTN_16) are deliberate, game-altering actions, so
         they are LONG_PRESS-only. A short press that would otherwise do nothing
         useful becomes a hint instead of a silent no-op.
 
@@ -1194,14 +1245,14 @@ class InputProcessorService:
         if not game or game.status != GameStatus.STARTED:
             return None
 
-        if button == ButtonType.ENTER:
-            # ENTER has no move-composition role, so a short press is always a
+        if button == buttons.DRAW:
+            # BTN_15 has no move-composition role, so a short press is always a
             # no-op today -> always the offer-draw hint. (Valid on either
             # player's turn, same as the long-press draw action.)
             return "Segure o botao para oferecer empate"
 
-        if button == ButtonType.ESC:
-            # ESC short-press is the move-composition back/cancel. Only when
+        if button == buttons.RESIGN:
+            # BTN_16 short-press is the move-composition back/cancel. Only when
             # there is nothing in progress to cancel does it become the resign
             # hint; mid-composition it must keep its back-step behaviour, so
             # return None there and let normal processing run.
@@ -1258,7 +1309,7 @@ class InputProcessorService:
         board: chess.Board,
     ) -> tuple[bool, Optional[str]]:
         """Handle piece type selection."""
-        if button == ButtonType.ESC:
+        if button == buttons.BACK:
             self._clear_move_state(game)
             return True, None
 
@@ -1335,7 +1386,7 @@ class InputProcessorService:
         board: chess.Board,
     ) -> tuple[bool, Optional[str]]:
         """Handle destination file selection."""
-        if button == ButtonType.ESC:
+        if button == buttons.BACK:
             move_state.step = MoveStateStep.SELECT_PIECE
             move_state.selected_piece = None
             self._save_move_state(game, move_state)
@@ -1388,7 +1439,7 @@ class InputProcessorService:
         board: chess.Board,
     ) -> tuple[bool, Optional[str]]:
         """Handle destination rank selection."""
-        if button == ButtonType.ESC:
+        if button == buttons.BACK:
             move_state.step = MoveStateStep.SELECT_FILE
             move_state.selected_file = None
             self._save_move_state(game, move_state)
@@ -1438,7 +1489,7 @@ class InputProcessorService:
         board: chess.Board,
     ) -> tuple[bool, Optional[str]]:
         """Handle move disambiguation."""
-        if button == ButtonType.ESC:
+        if button == buttons.BACK:
             move_state.step = MoveStateStep.SELECT_RANK
             move_state.selected_rank = None
             move_state.disambiguation_options = []
@@ -1476,167 +1527,3 @@ class InputProcessorService:
             return True, move_state.pending_move  # Return the move to be executed
 
         return False, None
-
-    def get_valid_buttons(
-        self,
-        instance: Instance,
-    ) -> dict[ButtonType, tuple[str, bool]]:
-        """
-        Get valid buttons for the current state.
-
-        Returns:
-            Dict mapping button to (label, enabled) tuple
-        """
-        buttons: dict[ButtonType, tuple[str, bool]] = {}
-
-        if instance.current_screen == ScreenType.SETUP:
-            buttons[ButtonType.BTN_8] = ("Config", True)
-
-        elif instance.current_screen == ScreenType.NEW_MATCH:
-            # Stockfish AI is always selectable, so opponent cycling is enabled
-            # whenever an account is linked.
-            adv_enabled = bool(instance.linked_account_id)
-            color_enabled = True
-            buttons[ButtonType.BTN_1] = ("< Adv", adv_enabled)
-            buttons[ButtonType.BTN_3] = ("< Cor", color_enabled)
-            buttons[ButtonType.BTN_5] = ("Criar", adv_enabled)
-            buttons[ButtonType.BTN_6] = ("Cor >", color_enabled)
-            buttons[ButtonType.BTN_8] = ("Adv >", adv_enabled)
-            buttons[ButtonType.ENTER] = ("Criar", adv_enabled)
-            buttons[ButtonType.ESC] = ("Cancelar", True)
-
-        elif instance.current_screen == ScreenType.PLAY:
-            if not instance.current_game_id:
-                return buttons
-
-            game = self.db.get(Game, instance.current_game_id)
-            if not game or not game.is_my_turn:
-                return buttons
-
-            move_state = self._load_move_state(game)
-            board = chess.Board(game.fen)
-
-            if move_state.step == MoveStateStep.SELECT_PIECE:
-                buttons = self._get_piece_buttons(board)
-            elif move_state.step == MoveStateStep.SELECT_FILE:
-                buttons = self._get_file_buttons(board, move_state)
-            elif move_state.step == MoveStateStep.SELECT_RANK:
-                buttons = self._get_rank_buttons(board, move_state)
-            elif move_state.step == MoveStateStep.DISAMBIGUATION:
-                buttons = self._get_disambiguation_buttons(move_state, board)
-            elif move_state.step == MoveStateStep.CONFIRM:
-                buttons[ButtonType.ENTER] = ("Confirm", True)
-                buttons[ButtonType.ESC] = ("Cancel", True)
-
-        # Always add navigation
-        buttons[ButtonType.HL_LEFT] = ("←", True)
-        buttons[ButtonType.HL_RIGHT] = ("→", True)
-
-        return buttons
-
-    def _get_piece_buttons(self, board: chess.Board) -> dict[ButtonType, tuple[str, bool]]:
-        """Get available piece selection buttons."""
-        buttons: dict[ButtonType, tuple[str, bool]] = {}
-
-        # Check each piece type
-        for btn, piece in self.PIECE_BUTTONS.items():
-            if piece in ["O-O", "O-O-O"]:
-                # Check castling availability
-                has_castle = any(
-                    board.is_castling(m)
-                    and (
-                        (piece == "O-O" and board.is_kingside_castling(m))
-                        or (piece == "O-O-O" and board.is_queenside_castling(m))
-                    )
-                    for m in board.legal_moves
-                )
-                buttons[btn] = (piece, has_castle)
-            else:
-                piece_moves = MoveSelectionHelper.get_piece_moves(board, piece)
-                has_moves = bool(piece_moves)
-                label = piece
-                if has_moves:
-                    file_options = MoveSelectionHelper.get_file_options_for_piece(board, piece)
-                    if len(file_options) == 1:
-                        label += file_options[0]
-                        rank_options = MoveSelectionHelper.get_rank_options_for_piece_and_file(
-                            board, piece, file_options[0]
-                        )
-                        if len(rank_options) == 1:
-                            label += str(rank_options[0])
-                buttons[btn] = (label, has_moves)
-
-        buttons[ButtonType.ESC] = ("Cancel", True)
-        return buttons
-
-    def _get_file_buttons(
-        self,
-        board: chess.Board,
-        move_state: MoveState,
-    ) -> dict[ButtonType, tuple[str, bool]]:
-        """Get available file selection buttons."""
-        buttons: dict[ButtonType, tuple[str, bool]] = {}
-
-        selected_piece = move_state.selected_piece
-        file_options = (
-            set(MoveSelectionHelper.get_file_options_for_piece(board, selected_piece))
-            if selected_piece
-            else set()
-        )
-
-        for btn, file in self.FILE_BUTTONS.items():
-            enabled = file in file_options
-            buttons[btn] = (file.upper(), enabled)
-
-        buttons[ButtonType.ESC] = ("Back", True)
-        return buttons
-
-    def _get_rank_buttons(
-        self,
-        board: chess.Board,
-        move_state: MoveState,
-    ) -> dict[ButtonType, tuple[str, bool]]:
-        """Get available rank selection buttons."""
-        buttons: dict[ButtonType, tuple[str, bool]] = {}
-
-        selected_piece = move_state.selected_piece
-        selected_file = move_state.selected_file
-        rank_options = (
-            set(
-                MoveSelectionHelper.get_rank_options_for_piece_and_file(
-                    board, selected_piece, selected_file
-                )
-            )
-            if selected_piece and selected_file
-            else set()
-        )
-
-        for btn, rank in self.RANK_BUTTONS.items():
-            buttons[btn] = (str(rank), rank in rank_options)
-
-        buttons[ButtonType.ESC] = ("Back", True)
-        return buttons
-
-    def _get_disambiguation_buttons(
-        self,
-        move_state: MoveState,
-        board: chess.Board,
-    ) -> dict[ButtonType, tuple[str, bool]]:
-        """Get disambiguation option buttons.
-
-        Displays human-friendly SAN labels (e.g. `c4` vs `cxd4`) while
-        keeping the stored options as UCI strings in `move_state`.
-        """
-        buttons: dict[ButtonType, tuple[str, bool]] = {}
-
-        for i, option_uci in enumerate(move_state.disambiguation_options):
-            btn = ButtonType(f"BTN_{i + 1}")
-            try:
-                mv = chess.Move.from_uci(option_uci)
-                label = board.san(mv)
-            except Exception:
-                label = option_uci
-            buttons[btn] = (label, True)
-
-        buttons[ButtonType.ESC] = ("Back", True)
-        return buttons

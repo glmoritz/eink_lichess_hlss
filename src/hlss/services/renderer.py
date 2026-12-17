@@ -419,6 +419,68 @@ class RendererService:
         except Exception:
             return None
 
+    # ---- games menu (services/games_menu.py) ---------------------------
+    @staticmethod
+    def top_enabled_mask(keys: dict) -> int:
+        """Top-strip enabled mask: bit S set iff top slot S has a label."""
+        mask = 0
+        for slot, label in keys.items():
+            if label and str(label).strip():
+                mask |= 1 << slot
+        return mask
+
+    @staticmethod
+    def games_menu_entry(game, current_game_id: Optional[str]) -> dict:
+        """One games-menu row: who, which side, and whose turn it is."""
+        from hlss.models import GameStatus
+
+        name = game.opponent_username or "Desconhecido"
+        side = "Brancas" if game.player_color.value == "white" else "Pretas"
+        if game.status == GameStatus.STARTED:
+            mine = bool(game.is_my_turn)
+            if game.fen:
+                try:
+                    mine = (chess.Board(game.fen).turn == chess.WHITE) == (side == "Brancas")
+                except ValueError:
+                    pass
+            status = "Sua vez" if mine else f"Vez de {name}"
+            short = "sua vez" if mine else "aguarde"
+        elif game.status == GameStatus.CREATED:
+            status, short = "Aguardando início", "aguarde"
+        else:
+            status, short = "Terminou", "terminou"
+        return {
+            "name": name,
+            # key-caps are ~90 px: long names keep their first word
+            "key_name": name if len(name) <= 10 else name.split()[0],
+            "side": side,
+            "status": status,
+            "short": short,
+            "current": game.id == current_game_id,
+        }
+
+    def render_games_menu(self, instance, db: Session):
+        """Render the open games menu for ``instance``.
+
+        Returns (png, bottom_pressed_png, bottom_enabled_mask, top_enabled_mask).
+        """
+        from hlss.services import games_menu
+        from hlss.services.input_processor import InputProcessorService
+
+        games = InputProcessorService(db).navigable_games(instance, sync=False)
+        pages = games_menu.page_count(len(games))
+        page = min(games_menu.page(instance.id), pages - 1)
+        per = games_menu.GAMES_PER_PAGE
+        entries = [
+            self.games_menu_entry(g, instance.current_game_id)
+            for g in games[page * per:(page + 1) * per]
+        ]
+        png = self.engine.render_games_menu(entries, page, pages)
+        pressed = self.engine.render_games_menu_pressed_strip(entries)
+        bottom_mask = sum(1 << i for i in range(len(entries))) | (1 << 6) | (1 << 7)
+        top_mask = self.top_enabled_mask(self.engine.games_menu_top_keys(page, pages))
+        return png, pressed, bottom_mask, top_mask
+
     def render_play_screen_pressed_strip_pil(
         self, game_id: str, player_name: str, db: Session
     ) -> Optional[bytes]:
@@ -436,6 +498,21 @@ class RendererService:
             return self.engine.render_play_pressed_strip(view)
         except Exception:
             return None
+
+    def render_play_screen_top_mask_pil(
+        self, game_id: str, player_name: str, db: Session
+    ) -> Optional[int]:
+        """Top enabled mask of the PLAY screen: the keys in view["top_keys"]
+        plus the view toggle (BTN_14), which is always there."""
+        from hlss.models import Game
+
+        if not self._use_pil():
+            return None
+        game = db.get(Game, game_id)
+        view = self._build_play_view(game, player_name, db) if game else None
+        if view is None:
+            return None
+        return self.top_enabled_mask({**view["top_keys"], 5: "2D"})
 
     def render_play_screen_enabled_mask_pil(
         self, game_id: str, player_name: str, db: Session
@@ -596,6 +673,8 @@ class RendererService:
         buttons: list[tuple[str, bool, bool]] = [(" ", True, False)] * 10
 
         winner = None
+        turn: Optional[str] = None   # "me" / "opponent" while the game runs
+        composing = False            # a move is half-entered (BTN_16 = back)
 
         if game.status != GameStatus.STARTED:
             status_map = {
@@ -665,7 +744,7 @@ class RendererService:
             else:
                 summary = f"Encerrado: {reason}"
 
-            title = f"Jogo encerrado: {reason}"
+            title = f"Fim: {reason}"
             move_title = "Jogo encerrado"
             preview_lines = [summary, reason] if (winner and winner != "Empate") else [summary]
             buttons = [(" ", True, False)] * 10
@@ -679,14 +758,9 @@ class RendererService:
                 if king_sq is not None:
                     loser_king = to_disp(king_sq)
         else:
-            buttons[8] = ("1/2", True, False)
-            buttons[9] = ("⚐", True, False)  # flag
             is_player_turn = board.turn == player_color
-            title = (
-                f"{player_name} jogando ..."
-                if is_player_turn
-                else f"Esperando {opponent_name} jogar ..."
-            )
+            turn = "me" if is_player_turn else "opponent"
+            title = "Sua vez" if is_player_turn else f"Vez de {opponent_name}"
 
             move_list = (game.moves or "").split()
             if move_list:
@@ -700,6 +774,11 @@ class RendererService:
 
             if is_player_turn:
                 step = move_state.step
+                composing = not (
+                    step == MoveStateStep.SELECT_PIECE
+                    and not getattr(move_state, "selected_piece", None)
+                    and not getattr(move_state, "pending_move", None)
+                )
                 if step == MoveStateStep.SELECT_PIECE:
                     piece_have_move = {pt: False for pt in self.PIECE_TYPE_MAP.values()}
                     for mv in board.legal_moves:
@@ -828,7 +907,6 @@ class RendererService:
                     preview_white = player_is_white
                 move_preview = preview
             else:
-                title = f"Esperando {opponent_name} jogar ..."
                 move_title = "Sua última jogada:"
                 if move_list:
                     lm = board.pop()
@@ -873,8 +951,18 @@ class RendererService:
                 last_move_white = True
                 break
 
+        # ---- top row: the six app keys (hlss.buttons), slot -> label ----
+        top_keys = {2: "Jogos ▾", 3: "◀", 4: "▶"}
+        # slot 5 (BTN_14): the view toggle names the view it switches TO; the
+        # caller fills it in once it knows the current mode.
+        if game.status == GameStatus.STARTED:
+            top_keys[6] = "½"
+            top_keys[7] = "Voltar" if composing else "⚑"
+
         view = {
             "title": title,
+            "turn": turn,
+            "top_keys": top_keys,
             "orientation_white": player_is_white,
             "squares": squares,
             "last_move": last_move_sqs,

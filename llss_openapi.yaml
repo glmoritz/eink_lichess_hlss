@@ -838,13 +838,19 @@ components:
             - BTN_6
             - BTN_7
             - BTN_8
-            - ENTER
-            - ESC
-            - HL_LEFT
-            - HL_RIGHT
+            - BTN_11
+            - BTN_12
+            - BTN_13
+            - BTN_14
+            - BTN_15
+            - BTN_16
           description: >
-            Button identifier. HL_LEFT and HL_RIGHT are reserved for
-            switching between assigned HLSS instances.
+            Button identifier, by position (key contract v2): BTN_1..BTN_8
+            are the bottom row, BTN_11..BTN_16 the app keys of the top row
+            (cells 2..7). BTN_9 has no key and BTN_10 is the device's menu
+            key, so neither is ever sent. A LONG_PRESS of BTN_12/BTN_13
+            switches between
+            assigned HLSS instances when there is more than one.
         event_type:
           type: string
           enum: [PRESS, LONG_PRESS, RELEASE]

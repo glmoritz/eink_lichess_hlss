@@ -4,10 +4,11 @@ Pytest configuration and fixtures.
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from hlss.config import get_settings
 from hlss.database import Base, get_db
 from hlss.main import app
 
@@ -20,6 +21,17 @@ engine = create_engine(
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+
+
+@event.listens_for(engine, "connect")
+def _attach_schema(dbapi_connection, _record):
+    """The models live in a Postgres schema (settings.database_schema);
+    SQLite has no schemas, so attach a database under that name instead."""
+    dbapi_connection.execute(
+        f"ATTACH DATABASE ':memory:' AS {get_settings().database_schema}"
+    )
+
+
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 

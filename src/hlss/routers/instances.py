@@ -15,6 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from hlss import buttons
 from hlss.config import get_settings
 from hlss.database import get_db
 from hlss.models import (
@@ -44,6 +45,7 @@ from hlss.schemas import (
     RenderResponse,
 )
 from hlss.security import require_llss_auth
+from hlss.services import games_menu
 from hlss.services.backends import is_local, local_backend
 from hlss.services.input_processor import InputProcessorService
 from hlss.services.lichess import LichessService
@@ -182,9 +184,11 @@ def receive_instance_input(
             detail=f"Instance not found: {instance_id}",
         )
 
+    button = ButtonType(data.button.value)
+
     # Store the input event
     event = InputEventModel(
-        button=ButtonType(data.button.value),
+        button=button,
         event_type=InputEventType(data.event_type.value),
         event_timestamp=data.timestamp,
         processed=False,
@@ -194,26 +198,28 @@ def receive_instance_input(
     db.refresh(event)
 
     # Process the input event synchronously.
-    # In PLAY, LONG_PRESS on the top app-buttons is reserved for game
-    # actions (Draw on ENTER, Resign on ESC) — labels on the strip
-    # match. Short presses keep the existing move-composition flow so
-    # an accidental tap mid-move can't end the game.
+    # In PLAY, LONG_PRESS on the draw/resign keys (BTN_15/BTN_16) is
+    # reserved for those game actions — labels on the strip match. Short
+    # presses keep the move-composition flow so an accidental tap mid-move
+    # can't end the game. While the games menu is open it owns every key.
     processor = InputProcessorService(db)
-
-    # PLAY-screen short-press hint: draw/resign are LONG_PRESS-only, so a short
-    # ENTER/ESC press that would otherwise do nothing useful is swallowed and
-    # echoed back as an on-device "hold the button" notice — no state change.
-    # (play_short_press_hint returns None for ESC mid-move-composition, so the
-    # normal back/cancel behaviour still runs there.)
-    if (
+    in_play = (
         instance.current_screen == ScreenType.PLAY
         and instance.current_game_id
+        and not games_menu.is_open(instance.id)
+    )
+
+    # PLAY-screen short-press hint: draw/resign are LONG_PRESS-only, so a short
+    # press that would otherwise do nothing useful is swallowed and echoed
+    # back as an on-device "hold the button" notice — no state change.
+    # (play_short_press_hint returns None for BTN_16 mid-move-composition, so
+    # the normal back/cancel behaviour still runs there.)
+    if (
+        in_play
         and data.event_type.value == "PRESS"
-        and data.button.value in ("ENTER", "ESC")
+        and button in (buttons.DRAW, buttons.RESIGN)
     ):
-        hint = processor.play_short_press_hint(
-            instance, ButtonType(data.button.value)
-        )
+        hint = processor.play_short_press_hint(instance, button)
         if hint is not None:
             event.processed = True
             event.processed_at = datetime.utcnow()
@@ -225,18 +231,17 @@ def receive_instance_input(
     state_changed: bool
     move_or_error: Optional[str]
     if (
-        instance.current_screen == ScreenType.PLAY
-        and instance.current_game_id
+        in_play
         and data.event_type.value == "LONG_PRESS"
-        and data.button.value in ("ENTER", "ESC")
+        and button in (buttons.DRAW, buttons.RESIGN)
     ):
         state_changed, move_or_error = _handle_play_long_press(
-            db, instance, data.button.value
+            db, instance, button
         )
     else:
         state_changed, move_or_error = processor.process_button(
             instance=instance,
-            button=ButtonType(data.button.value),
+            button=button,
             long_press=(data.event_type.value == "LONG_PRESS"),
         )
 
@@ -611,11 +616,11 @@ def delete_instance_by_llss_id(
 
 
 def _handle_play_long_press(
-    db: Session, instance: Instance, button_value: str
+    db: Session, instance: Instance, button: ButtonType
 ) -> tuple[bool, Optional[str]]:
     """Top-strip long-press actions in PLAY:
-       ENTER LONG_PRESS = offer/accept a draw
-       ESC   LONG_PRESS = resign
+       BTN_15 (½) LONG_PRESS = offer/accept a draw
+       BTN_16 (⚑) LONG_PRESS = resign
     Dispatched to the appropriate backend. Returns (state_changed, msg)
     so the surrounding handler can render + submit a frame on success."""
     game = db.get(Game, instance.current_game_id)
@@ -626,10 +631,10 @@ def _handle_play_long_press(
         return False, None
 
     if is_local(game):
-        if button_value == "ENTER":
+        if button == buttons.DRAW:
             ok = local_backend.offer_draw(db, game)
             return ok, None if ok else "Could not offer draw"
-        # ESC
+        # RESIGN
         ok = local_backend.resign(db, game)
         return ok, None if ok else "Could not resign"
 
@@ -637,7 +642,7 @@ def _handle_play_long_press(
     if not game.account or not game.account.api_token:
         return False, "No linked account"
     svc = LichessService(game.account.api_token)
-    if button_value == "ENTER":
+    if button == buttons.DRAW:
         ok = svc.offer_draw(game.lichess_game_id)
         return ok, None if ok else "Lichess refused the draw offer"
     ok = svc.resign_game(game.lichess_game_id)
@@ -647,8 +652,8 @@ def _handle_play_long_press(
 def _footer_enabled_mask(button_labels: list[str]) -> int:
     """Compute the 8-bit bottom-strip enabled-slot mask from a footer
     button list (slot S enabled iff buttons[S] has a non-empty label).
-    Only the first 8 entries are inspected — slots 9+ are ENTER/ESC
-    handled by the top strip."""
+    Only the first 8 entries are inspected — the top keys have their own mask.
+    """
     mask = 0
     for i, lab in enumerate((button_labels or [])[:8]):
         if lab and lab.strip():
@@ -673,14 +678,20 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
     renderer = RendererService()
 
     # Optional bottom pressed strip — populated only for screens that have
-    # usable buttons (PIL path only). Top pressed strip stays None because
-    # HLSS currently draws the top as an instruction bar, not per-slot
-    # buttons; the device's invert fallback handles top presses.
+    # usable buttons (PIL path only). Top pressed strip stays None: the
+    # device's invert fallback handles top presses.
     bottom_pressed_data: Optional[bytes] = None
     bottom_enabled_mask: Optional[int] = None  # 0-255, bit S = slot S pressable
+    top_enabled_mask: Optional[int] = None     # bit S = top slot S (2..7 = BTN_11..16)
+
+    if instance.current_screen == ScreenType.SETUP:
+        games_menu.close(instance.id)  # nothing to switch to before setup
 
     # Render based on current screen
-    if instance.current_screen == ScreenType.SETUP:
+    if games_menu.is_open(instance.id):
+        (image_data, bottom_pressed_data, bottom_enabled_mask,
+         top_enabled_mask) = renderer.render_games_menu(instance, db)
+    elif instance.current_screen == ScreenType.SETUP:
         image_data = renderer.render_setup_screen(config_url=instance.configuration_url or "")
     elif instance.current_screen == ScreenType.NEW_MATCH:
         # Get linked account for new match screen
@@ -767,8 +778,10 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
 
             card_sub = " • ".join(details)
 
-            challenge_buttons = [" "] * 8 + ["ENTER", "ESC"]
+            challenge_buttons = [" "] * 8
             bottom_enabled_mask = _footer_enabled_mask(challenge_buttons)
+            top_enabled_mask = renderer.top_enabled_mask(
+                renderer.engine.new_match_top_keys("Aceitar", "Recusar"))
             image_data = renderer.render_new_match_screen(
                 mode="incoming",
                 card_title="Desafio recebido",
@@ -776,7 +789,7 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
                 card_sub=card_sub,
                 primary_action="Aceitar",
                 secondary_action="Recusar",
-                helper_text="ENTER aceita • ESC recusa",
+                helper_text="",
                 button_labels=challenge_buttons,
             )
             bottom_pressed_data = renderer.render_new_match_pressed_strip(challenge_buttons)
@@ -790,10 +803,10 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
                 "Cor >",
                 " ",
                 "Adv >",
-                "ENTER",
-                "ESC",
             ]
             bottom_enabled_mask = _footer_enabled_mask(new_match_buttons)
+            top_enabled_mask = renderer.top_enabled_mask(
+                renderer.engine.new_match_top_keys())
             image_data = renderer.render_new_match_screen(
                 mode="empty",
                 card_title="Novo jogo",
@@ -801,7 +814,7 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
                 card_sub=f"Cor: {selected_color_label}  •  {username}",
                 primary_action="",
                 secondary_action="",
-                helper_text="< > escolhem adversário e cor  •  Criar = botão 5 / ENTER",
+                helper_text="< > escolhem adversário e cor",
                 button_labels=new_match_buttons,
             )
             bottom_pressed_data = renderer.render_new_match_pressed_strip(new_match_buttons)
@@ -825,6 +838,11 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
                 db=db,
             )
             bottom_enabled_mask = renderer.render_play_screen_enabled_mask_pil(
+                game_id=instance.current_game_id,
+                player_name=play_player_name,
+                db=db,
+            )
+            top_enabled_mask = renderer.render_play_screen_top_mask_pil(
                 game_id=instance.current_game_id,
                 player_name=play_player_name,
                 db=db,
@@ -854,6 +872,7 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
         height=instance.display_height,
         bottom_pressed_data=bottom_pressed_data,
         bottom_enabled_mask=bottom_enabled_mask,
+        top_enabled_mask=top_enabled_mask,
         full_refresh=full_refresh,
     )
     db.add(frame)

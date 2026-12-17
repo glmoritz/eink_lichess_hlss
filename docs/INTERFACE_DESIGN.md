@@ -118,8 +118,11 @@ Use the online converter <https://lvgl.io/tools/fontconverter> (or `lv_font_conv
 - **Top bar** — the one *distinct* bar (Sargon's title bar). A `mac_box` over top cells
   **2..7** with a Chicago title. Cells 0..1 are the device's **system zone** (§4): the
   firmware draws the battery and the device‑menu chevron there, on every screen. HLSS:
-  `_top_bar`. Firmware: `build_header`. This is the only prominent bar on a screen; every
-  other box stays plain/unintrusive.
+  `_top_bar` (only SETUP still uses it). This is the only prominent bar on a screen; every
+  other box stays plain/unintrusive. **Screens with actions** (PLAY, NEW MATCH, the games
+  menu, every HASS screen, the device menu's launcher) use the **top key row** instead: one
+  key‑cap per key (HLSS `_app_top_strip`, HASS `top_key`, firmware launcher, §4), and put
+  their title inside their window (`_window_title`: Chicago on horizontal stripes).
 - **Footer / soft‑keys** — an 8‑cell strip on a **light deterministic‑gray band** carrying
   white `mac_box` key‑caps with Geneva labels, one cell per physical bottom button. Empty
   cells show the bare band. **Two‑line labels are supported and encouraged** where a caption
@@ -147,10 +150,40 @@ Use the online converter <https://lvgl.io/tools/fontconverter> (or `lv_font_conv
 
 ## 4. Button contract  *(consolidated — this is the source of truth)*
 
-The device has **16 buttons: a top row of 8 and a bottom row of 8**, each row aligned to
-the 8 on‑screen cells above/below it. (Today's hardware still uses 4 direct‑GPIO keys for
-the top row + debug; the contract below is the product target that all screen design
-should assume.)
+The device has **16 key positions: a top row of 8 and a bottom row of 8**, each row aligned
+to the 8 on‑screen cells above/below it. The top row has 7 physical keys: cell 0 has none.
+All 15 keys go through the MCP23017 (case‑v2, the only hardware).
+
+### Key names (contract v2, 2026‑12)
+
+Every key is named **by position**, the same on every layer (firmware, LLSS, HLSS):
+
+| Row | Cell | Name | Owner |
+|-----|------|------|-------|
+| bottom | 0..7 | `BTN_1`..`BTN_8` | app |
+| top | 0 | `BTN_9`: no key exists (the battery is drawn there) | — |
+| top | 1 | `BTN_10`: the device‑menu chevron, **never forwarded** | device |
+| top | 2..7 | `BTN_11`..`BTN_16` | app |
+
+Contract v1 named four top keys by role (`HL_LEFT`, `HL_RIGHT`, `ENTER`, `ESC`, on cells
+4..7). Those names are gone from every layer; the devices were reflashed with v2.
+
+### The top row of an app screen
+
+Every app uses the six top keys the same way, so the child learns them once:
+
+| Key | Cell | Role |
+|-----|------|------|
+| `BTN_11` | 2 | **app menu "▾"**: works like the device chevron. One press opens the app's menu over the screen, drawn as an inverted key with "▴"; a second press closes it |
+| `BTN_12` | 3 | **◀** previous item (chess: game; HASS: room). In a menu: previous page |
+| `BTN_13` | 4 | **▶** next item. In a menu: next page |
+| `BTN_14`..`BTN_16` | 5..7 | context actions of the screen |
+
+A **long press of ◀/▶** switches between apps (HLSS instances), when the device has more
+than one; LLSS consumes it. Chess uses 14 = 2D/3D, 15 = ½ draw, 16 = ⚑ resign (draw and
+resign need a long press; while a move is half‑entered 16 reads "Voltar" and steps back).
+There is **no title bar** on an app screen: every top cell is a key, so a title would sit
+over a key. Status text ("Sua vez") goes beside the board.
 
 ### Normal operation (no overlay)
 
@@ -159,17 +192,20 @@ should assume.)
 - **Top row, cells 0..1** → **the device's, always** (the system zone below). Cell 0
   (btn9) has no key; cell 1 (btn10) is the **device‑menu toggle**, never forwarded to the
   app.
-- **Top row, cells 2..7** → **the application's**, same as the bottom row. Use them.
+- **Top row, cells 2..7** → **the application's** (`BTN_11`..`BTN_16`), with the roles
+  above.
 
-### Pressing the leftmost top key → overlay ON
+### Pressing the chevron (BTN_10) → launcher ON
 
-The firmware **device‑local overlay** appears and **takes over the entire top row and the
-whole screen region** (boot log / network / clock / alarm). While the overlay is up, the
-application sees none of the top row; the overlay owns navigation and actions.
+The firmware draws its **launcher over the top row** (cells 2..7: Registro, Rede, Relogio,
+Descanso, –, ESC). The app's frame stays below, and the **bottom row still goes to the
+app**. A launcher key opens a **setup screen** (boot log / network / clock), which takes
+the whole panel and every key; its top row keeps the launcher, with ESC on cell 7. A long
+press of the chevron is a full refresh. (Firmware: `menu_nav.c`, `device_ui.c`.)
 
-### Pressing the leftmost top key again → overlay OFF
+### Pressing the chevron again (or ESC on a setup screen) → launcher OFF
 
-The overlay hides and the top row's other keys **return to the application**.
+The launcher hides and every key **returns to the application**.
 
 ### The system zone (device‑owned, always)
 
@@ -220,7 +256,10 @@ top row + screen, toggled by a single press of the leftmost key. The chevron's *
    and fixed (`Geneva‑14`); fonts consolidated to `chicago_18 / geneva_14 / geneva_9`.
 6. **Button layout consolidated** to the §4 contract.
 7. **SETUP** moved onto the Mac chrome (last app screen to convert).
-8. *Next / future:* a 2‑D Sargon‑III‑style board as a swappable alternate piece set; keep the
+8. **Key contract v2 + six‑key top row** (2026‑12): keys named by position (`BTN_1..16`),
+   an app menu on `BTN_11` that mirrors the chevron, ◀/▶ to switch games from anywhere.
+   Fixed "no way to switch or start a game while playing".
+9. *Next / future:* a 2‑D Sargon‑III‑style board as a swappable alternate piece set; keep the
    piece loader and board projection independent so it drops in without touching layout.
 
 ---
@@ -229,7 +268,8 @@ top row + screen, toggled by a single press of the leftmost key. The chevron's *
 
 - [ ] Pure 1‑bit B/W out (`finalize()` on HLSS; dither only where you mean it on firmware).
 - [ ] Chicago for chrome/headlines, Geneva for everything else. No third family. No AA.
-- [ ] One distinct top bar (`_top_bar`) over cells 2..7, everything else plain.
+- [ ] App screens: the shared top row (`_app_top_strip`): ▾ menu, ◀, ▶, then context keys.
+      Only SETUP, which has no actions, keeps the plain `_top_bar` title.
 - [ ] Top cells 0..1 left blank (the device's system zone); labels aligned to `_btn_cell`.
 - [ ] Footer key‑caps over their physical buttons; two‑line labels where useful.
 - [ ] Piece sprites never resized.
