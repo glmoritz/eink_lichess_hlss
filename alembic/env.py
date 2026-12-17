@@ -62,8 +62,12 @@ def run_migrations_online() -> None:
         connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {SCHEMA}"))
         connection.commit()
 
-        # Set search path
+        # Set search path. Commit right away: the SET began SQLAlchemy's
+        # implicit transaction, inside which alembic's begin_transaction()
+        # below would only nest, and closing the connection would then roll
+        # the migration back. The SET itself lasts for the session.
         connection.execute(text(f"SET search_path TO {SCHEMA}, public"))
+        connection.commit()
 
         context.configure(
             connection=connection,
