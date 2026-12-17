@@ -25,13 +25,12 @@ def upgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return  # SQLite stores the enum as VARCHAR: nothing to alter
     schema = op.get_context().opts.get("schema", "lichess")
-    # ALTER TYPE ... ADD VALUE must not share a transaction with a use of
-    # the new value, so run it outside alembic's migration transaction.
-    with op.get_context().autocommit_block():
-        for label in NEW_LABELS:
-            op.execute(
-                f"ALTER TYPE {schema}.buttontype ADD VALUE IF NOT EXISTS '{label}'"
-            )
+    # Postgres 12+ allows ADD VALUE inside a transaction as long as the new
+    # value is not used in it, which this migration never does. (No
+    # autocommit_block: env.py's SET search_path already opened the
+    # connection's transaction, so alembic has none of its own to leave.)
+    for label in NEW_LABELS:
+        op.execute(f"ALTER TYPE {schema}.buttontype ADD VALUE IF NOT EXISTS '{label}'")
 
 
 def downgrade() -> None:
