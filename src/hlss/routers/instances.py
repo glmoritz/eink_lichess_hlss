@@ -121,19 +121,11 @@ def initialize_instance(
         db.commit()
         db.refresh(instance)
 
-    # Check if we have any configured Lichess accounts
-    accounts = db.scalars(select(LichessAccount).where(LichessAccount.is_enabled == True)).all()
-
-    if accounts:
-        # If we have accounts, mark as ready
-        instance.is_ready = True
-        instance.needs_configuration = False
-        instance.current_screen = ScreenType.NEW_MATCH
-        # Link to default account if available
-        default_account = next((a for a in accounts if a.is_default), accounts[0])
-        instance.linked_account_id = default_account.id
-        db.commit()
-        db.refresh(instance)
+    # An instance plays as the one Lichess account it was configured with: a new one
+    # starts on SETUP (its QR code opens /configure), and a re-init keeps the link and
+    # the screen it has. Never link to "the default account" here: with several
+    # players on one server that would quietly turn someone's instance into another
+    # person's (a re-init used to do exactly that).
 
     # Generate configuration URL
     config_url = f"{settings.public_url}/configure/{instance.id}"

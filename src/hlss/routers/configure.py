@@ -200,7 +200,9 @@ def show_configuration_form(instance_id: str, db: DbSession, error: str = None) 
                     <a href="https://lichess.org/account/oauth/token" target="_blank">
                         lichess.org/account/oauth/token
                     </a>
-                    <br>Required scopes: <strong>board:play</strong>, <strong>challenge:read</strong>, <strong>challenge:write</strong>
+                    <br>Required scopes: <strong>board:play</strong>, <strong>challenge:read</strong>,
+                    <strong>challenge:write</strong>, <strong>follow:read</strong> (the opponents are the
+                    players this account follows), <strong>puzzle:read</strong> (puzzles)
                 </p>
             </div>
             
@@ -257,11 +259,12 @@ def process_configuration(
         account = existing_account
     else:
         # Create a new account
+        has_default = db.scalar(select(LichessAccount).where(LichessAccount.is_default == True))  # noqa: E712
         account = LichessAccount(
             username=username,
             api_token=api_token,
             is_enabled=True,
-            is_default=True,  # First account is default
+            is_default=has_default is None,  # only the first account
         )
         db.add(account)
 
@@ -376,9 +379,10 @@ def _sync_account_adversaries(db: Session, account: LichessAccount) -> None:
         tracked_usernames.add(username)
 
         if username in existing:
-            adv = existing[username]
-            if adv.friendly_name != friendly_name:
-                adv.friendly_name = friendly_name
+            # Keep the name it has: it may have been set by hand (PATCH
+            # /configure/adversaries/{id}, e.g. "Tio Gui" for glmoritz), and this
+            # sync runs every minute from the new-match screen.
+            continue
         else:
             adv = Adversary(
                 account_id=account.id,
