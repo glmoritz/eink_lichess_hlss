@@ -5,6 +5,7 @@ Implements the HLSS OpenAPI specification for instance lifecycle,
 input handling, and frame rendering.
 """
 
+import logging
 import hashlib
 import json
 import re
@@ -50,6 +51,8 @@ from hlss.services.backends import is_local, local_backend
 from hlss.services.input_processor import InputProcessorService
 from hlss.services.lichess import LichessService
 from hlss.services.renderer import RendererService
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/instances", tags=["instances"])
 
@@ -447,6 +450,27 @@ def get_frame_metadata(
             detail=f"Instance not found: {instance_id}",
         )
 
+    # Waiting on a challenge this device sent: when the opponent answers,
+    # open the game (or show who declined) without a key press.
+    if instance.current_screen == ScreenType.NEW_MATCH:
+        try:
+            from hlss.services import outgoing_challenge
+
+            if outgoing_challenge.poll(db, instance):
+                frame = _render_frame(instance, db)
+                return FrameMetadataResponse(
+                    instance_id=instance_id,
+                    has_frame=True,
+                    frame_id=frame.llss_frame_id or frame.id,
+                    frame_hash=frame.image_hash,
+                    screen_type=frame.screen_type.value if frame.screen_type else None,
+                    width=frame.width,
+                    height=frame.height,
+                    created_at=frame.created_at,
+                )
+        except Exception:
+            logger.exception("outgoing challenge poll failed")
+
     # Check if we have a frame - if not, render one first
     # If there is a current game, sync its state first and re-render if status changed
     if instance.current_game_id and instance.linked_account_id:
@@ -705,7 +729,11 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
         from hlss.services.new_match_state import (
             ai_adversary_label,
             ai_level_from_id,
+            load_new_match_state,
         )
+
+        nm_state = load_new_match_state(instance)
+        waiting = nm_state.get("pending")
 
         selected_color = "random"
         # Default selection is the first option (Stockfish nível 1) until cycled.
@@ -785,6 +813,27 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
                 button_labels=challenge_buttons,
             )
             bottom_pressed_data = renderer.render_new_match_pressed_strip(challenge_buttons)
+        elif waiting:
+            # A challenge this device sent, waiting on the opponent
+            # (services/outgoing_challenge.py polls it and opens the game).
+            waiting_buttons = [" "] * 8
+            bottom_enabled_mask = _footer_enabled_mask(waiting_buttons)
+            top_enabled_mask = renderer.top_enabled_mask(
+                renderer.engine.new_match_top_keys("", "Cancelar"))
+            w_color = {"white": "Você joga de brancas", "black": "Você joga de pretas"}.get(
+                waiting.get("color") or "random", "Cor sorteada")
+            image_data = renderer.render_new_match_screen(
+                mode="waiting",
+                card_title="Desafio enviado",
+                card_main=waiting.get("name") or waiting.get("username") or "—",
+                card_sub="Esperando aceitar o desafio",
+                primary_action="",
+                secondary_action="Cancelar",
+                helper_text=f"{w_color}  •  3 dias por lance  •  "
+                            "o jogo abre sozinho quando for aceito",
+                button_labels=waiting_buttons,
+            )
+            bottom_pressed_data = renderer.render_new_match_pressed_strip(waiting_buttons)
         else:
             new_match_buttons = [
                 "< Adv",
@@ -801,7 +850,9 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
                 renderer.engine.new_match_top_keys())
             image_data = renderer.render_new_match_screen(
                 mode="empty",
-                card_title="Novo jogo",
+                # A notice ("Tio Gui recusou o desafio") takes the title bar
+                # until the next key press.
+                card_title=nm_state.get("notice") or "Novo jogo",
                 card_main=selected_adversary,
                 card_sub=f"Cor: {selected_color_label}  •  {username}",
                 primary_action="",

@@ -40,7 +40,14 @@ def ai_adversary_label(level: int) -> str:
 
 
 def load_new_match_state(instance: Instance) -> dict[str, Any]:
-    """Deserialize the new match state stored on an instance."""
+    """Deserialize the new match state stored on an instance.
+
+    Besides the selection (adversary_id, color) it may hold:
+      pending: the challenge this device sent and is waiting on, as
+               {"id", "username", "name", "color"}; see services/outgoing_challenge.py
+      notice:  a one-line message for the new-game screen ("Tio Gui recusou"),
+               cleared by the next key press
+    """
     state = {"adversary_id": None, "color": NEW_MATCH_COLORS[0]}
     if not instance.new_match_state:
         return state
@@ -53,6 +60,12 @@ def load_new_match_state(instance: Instance) -> dict[str, Any]:
             color = new_match.get("color")
             if color in NEW_MATCH_COLORS:
                 state["color"] = color
+            pending = new_match.get("pending")
+            if isinstance(pending, dict) and pending.get("id"):
+                state["pending"] = pending
+            notice = new_match.get("notice")
+            if isinstance(notice, str) and notice:
+                state["notice"] = notice
     except (json.JSONDecodeError, TypeError, ValueError):
         pass
 

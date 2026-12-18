@@ -343,10 +343,25 @@ class InputProcessorService:
 
             return False, None
 
+        # Waiting on a challenge this device sent: only "Cancelar" (BTN_16)
+        # does anything, so a second "Criar" cannot send another challenge.
+        from hlss.services import outgoing_challenge
+
+        if outgoing_challenge.pending(instance):
+            if button == buttons.DECLINE:
+                return outgoing_challenge.cancel(self.db, instance)
+            return False, None
+
         # BTN_1 - Previous adversary   BTN_8 - Next adversary
         # BTN_3 - Previous color       BTN_6 - Next color
         # BTN_5 - Create match (labelled "Criar" in the footer)
         state = load_new_match_state(instance)
+        if state.pop("notice", None):
+            # The notice ("Tio Gui recusou...") lasts until the next key press.
+            self._save_new_match_state(instance, state)
+            if button not in (ButtonType.BTN_1, ButtonType.BTN_8, ButtonType.BTN_3,
+                              ButtonType.BTN_6, ButtonType.BTN_5):
+                return True, None
 
         if button == ButtonType.BTN_1:
             return self._cycle_adversary(instance, state, direction=-1)
@@ -463,10 +478,13 @@ class InputProcessorService:
             return False, f"Falha ao criar desafio: {str(exc)[:80]}"
 
         challenge_id = self._extract_challenge_id(challenge)
-        message = f"Desafio enviado a {selected.friendly_name}"
         if challenge_id:
-            message = f"Desafio {challenge_id} enviado a {selected.friendly_name}"
-        return True, message
+            from hlss.services import outgoing_challenge
+
+            outgoing_challenge.remember(self.db, instance, challenge_id,
+                                        selected.lichess_username,
+                                        selected.friendly_name, color)
+        return True, f"Desafio enviado a {selected.friendly_name}"
 
     def _repeat_game(self, instance: Instance, game: Game) -> tuple[bool, Optional[str]]:
         """Start a fresh game vs the same opponent as the finished `game`
@@ -508,7 +526,14 @@ class InputProcessorService:
             challenge = lichess.create_challenge(username=opp, color=color)
             challenge_id = self._extract_challenge_id(challenge)
             if challenge_id:
-                return True, f"Desafio {challenge_id} enviado a {opp}"
+                # Show the waiting dialog, under the name this player knows them by.
+                from hlss.services import outgoing_challenge
+
+                adv = self.db.scalar(select(Adversary).where(
+                    Adversary.account_id == account.id,
+                    func.lower(Adversary.lichess_username) == opp.lower()))
+                name = (adv.friendly_name if adv and adv.friendly_name else opp)
+                outgoing_challenge.remember(self.db, instance, challenge_id, opp, name, color)
             return True, f"Desafio enviado a {opp}"
         except Exception as exc:
             return False, f"Falha ao repetir: {str(exc)[:80]}"

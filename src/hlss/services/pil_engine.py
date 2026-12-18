@@ -1436,6 +1436,9 @@ class PilEngine:
             if secondary_action and secondary_action.strip():
                 self.text_centered(draw, cxc, by1 - 54,
                                    f"{secondary_action}: botão 16", self.f_mac)
+        elif secondary_action and secondary_action.strip():
+            self.text_centered(draw, cxc, by1 - 66,
+                               f"{secondary_action}: botão 16", self.f_mac)
         else:
             self.text_centered(draw, cxc, by1 - 66, "Criar jogo: botão 5", self.f_mac)
 

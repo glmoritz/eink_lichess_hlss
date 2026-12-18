@@ -53,6 +53,31 @@ class LichessService:
             response.raise_for_status()
             return response.json()
 
+    def get_challenge(self, challenge_id: str) -> dict[str, Any] | None:
+        """Return one challenge (its "status" is created, offline, canceled,
+        declined or accepted), or None once Lichess no longer has it."""
+        headers = {"Authorization": f"Bearer {self.api_token}"}
+        with httpx.Client(timeout=10.0) as client:
+            response = client.get(
+                f"https://lichess.org/api/challenge/{challenge_id}/show", headers=headers
+            )
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            return response.json()
+
+    def cancel_challenge(self, challenge_id: str) -> bool:
+        """Withdraw a challenge this account sent."""
+        headers = {"Authorization": f"Bearer {self.api_token}"}
+        try:
+            with httpx.Client(timeout=10.0) as client:
+                response = client.post(
+                    f"https://lichess.org/api/challenge/{challenge_id}/cancel", headers=headers
+                )
+            return response.status_code in (200, 404)
+        except httpx.HTTPError:
+            return False
+
     def get_game_stream(self, game_id: str):
         """
         Stream game updates for real-time position tracking.
