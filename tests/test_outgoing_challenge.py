@@ -177,3 +177,30 @@ def test_poll_ignores_other_screens(world):
     inst.current_screen = ScreenType.PLAY
     assert outgoing_challenge.poll(db, inst, force=True) is False
     assert load_new_match_state(inst)["pending"]["id"] == "CH000001"
+
+
+def test_fresh_frame_reaches_llss_before_the_poll_answer(world, monkeypatch):
+    """A change found while LLSS polls is submitted first, so the answer
+    carries LLSS's frame id and the device fetches it on the same check-in."""
+    from hlss.routers import instances
+
+    db, inst, _ = world
+    inst.llss_instance_id = "inst_aug"
+    db.commit()
+    sent = []
+
+    async def submit(instance, frame, session):
+        frame.llss_frame_id = f"frame_llss_{len(sent)}"
+        sent.append(frame.id)
+        return frame.llss_frame_id
+
+    monkeypatch.setattr(instances, "_submit_frame", submit)
+    meta = instances._fresh_frame_metadata(inst, db)
+    assert sent and meta.frame_id == "frame_llss_0" and meta.instance_id == "inst_aug"
+
+    async def broken(instance, frame, session):
+        raise RuntimeError("LLSS down")
+
+    monkeypatch.setattr(instances, "_submit_frame", broken)
+    meta = instances._fresh_frame_metadata(inst, db)
+    assert meta.frame_id and not meta.frame_id.startswith("frame_llss")  # HLSS id: LLSS pulls it

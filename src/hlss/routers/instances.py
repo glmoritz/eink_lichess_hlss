@@ -457,17 +457,7 @@ def get_frame_metadata(
             from hlss.services import outgoing_challenge
 
             if outgoing_challenge.poll(db, instance):
-                frame = _render_frame(instance, db)
-                return FrameMetadataResponse(
-                    instance_id=instance_id,
-                    has_frame=True,
-                    frame_id=frame.llss_frame_id or frame.id,
-                    frame_hash=frame.image_hash,
-                    screen_type=frame.screen_type.value if frame.screen_type else None,
-                    width=frame.width,
-                    height=frame.height,
-                    created_at=frame.created_at,
-                )
+                return _fresh_frame_metadata(instance, db)
         except Exception:
             logger.exception("outgoing challenge poll failed")
 
@@ -489,21 +479,7 @@ def get_frame_metadata(
 
             # If status changed, re-render immediately to reflect new game state
             if prev_fen is not None and new_fen is not None and prev_fen != new_fen:
-                frame = _render_frame(instance, db)
-                return FrameMetadataResponse(
-                    instance_id=instance_id,
-                    has_frame=True,
-                    # Report the id in LLSS's namespace once the frame has been
-                    # submitted, so LLSS recognizes a frame it already cached
-                    # (it keys off this id). Falls back to the HLSS id for a
-                    # not-yet-submitted frame, which makes LLSS pull it.
-                    frame_id=frame.llss_frame_id or frame.id,
-                    frame_hash=frame.image_hash,
-                    screen_type=frame.screen_type.value if frame.screen_type else None,
-                    width=frame.width,
-                    height=frame.height,
-                    created_at=frame.created_at,
-                )
+                return _fresh_frame_metadata(instance, db)
         except Exception:
             # Don't fail the endpoint on sync/render errors; fall back to existing frame
             pass
@@ -523,6 +499,38 @@ def get_frame_metadata(
         has_frame=True,
         # Report the LLSS-namespace id so LLSS recognizes its cached frame and
         # returns NOOP instead of re-pulling every poll (see _check_hlss_for_new_frame).
+        frame_id=frame.llss_frame_id or frame.id,
+        frame_hash=frame.image_hash,
+        screen_type=frame.screen_type.value if frame.screen_type else None,
+        width=frame.width,
+        height=frame.height,
+        created_at=frame.created_at,
+    )
+
+
+def _fresh_frame_metadata(instance: Instance, db: Session) -> FrameMetadataResponse:
+    """Render the screen after a change found while LLSS polls (the opponent
+    moved, a challenge was answered) and submit it to LLSS before answering.
+
+    LLSS asks for this metadata while a device checks in. If the answer named
+    a frame LLSS did not have yet, LLSS would ask for it in the background and
+    tell the device "nothing new"; a device on battery then sleeps a whole
+    cycle (5 min) before it hears of the frame. Submitting first means the
+    answer carries LLSS's own frame id, which LLSS hands to the device at once.
+    """
+    frame = _render_frame(instance, db)
+    if not frame.llss_frame_id:
+        try:
+            import asyncio
+
+            asyncio.run(_submit_frame(instance, frame, db))
+        except Exception:
+            logger.exception("submitting the fresh frame to LLSS failed")
+    return FrameMetadataResponse(
+        instance_id=instance.llss_instance_id,
+        has_frame=True,
+        # LLSS's id once submitted, so LLSS recognizes the frame it now holds;
+        # the HLSS id otherwise, which makes LLSS pull it.
         frame_id=frame.llss_frame_id or frame.id,
         frame_hash=frame.image_hash,
         screen_type=frame.screen_type.value if frame.screen_type else None,
