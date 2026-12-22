@@ -616,50 +616,10 @@ class RendererService:
 
         move_state = _deserialize_move_state(game.move_state)
 
-        # ---- captured pieces / material advantage ----
-        initial = {
-            chess.PAWN: 8,
-            chess.KNIGHT: 2,
-            chess.BISHOP: 2,
-            chess.ROOK: 2,
-            chess.QUEEN: 1,
-        }
-        values = {
-            chess.PAWN: 1,
-            chess.KNIGHT: 3,
-            chess.BISHOP: 3,
-            chess.ROOK: 5,
-            chess.QUEEN: 9,
-        }
-        captured_count = {chess.WHITE: {}, chess.BLACK: {}}
-        for piece_color in (chess.WHITE, chess.BLACK):
-            for piece_type, count in initial.items():
-                captured_count[piece_color][piece_type] = count - len(
-                    board.pieces(piece_type, piece_color)
-                )
-
-        def captured_list(color: chess.Color) -> list[tuple[str, bool]]:
-            out: list[tuple[str, bool]] = []
-            for piece_type in initial:
-                n = captured_count[color][piece_type]
-                letter = chess.piece_symbol(piece_type).upper()
-                out.extend([(letter, color == chess.WHITE)] * max(0, n))
-            return out
-
-        player_lost = captured_list(player_color)
-        adversary_lost = captured_list(adversary_color)
-        player_lost_val = sum(captured_count[player_color][pt] * v for pt, v in values.items())
-        adversary_lost_val = sum(
-            captured_count[adversary_color][pt] * v for pt, v in values.items()
-        )
-        advantage = player_lost_val - adversary_lost_val
-        # Standard convention: pieces shown next to a player are the ones THAT
-        # player captured (the opponent's lost pieces). The "+N" sits with the
-        # side that is ahead on material.
-        adversary_captured = player_lost  # shown next to adversary name
-        user_captured = adversary_lost  # shown next to user name
-        adversary_adv = f"(+{advantage})" if advantage > 0 else ""
-        user_adv = f"(+{abs(advantage)})" if advantage < 0 else ""
+        # ---- material difference, as Lichess shows it ----
+        user_material, adversary_material, lead = self._material_diff(board, player_color)
+        user_adv = f"+{lead}" if lead > 0 else ""
+        adversary_adv = f"+{-lead}" if lead < 0 else ""
 
         # ---- view defaults ----
         title = ""
@@ -973,8 +933,8 @@ class RendererService:
             "file_labels": file_labels,
             "user_name": player_name,
             "adversary_name": opponent_name,
-            "user_captured": user_captured,
-            "adversary_captured": adversary_captured,
+            "user_material": user_material,
+            "adversary_material": adversary_material,
             "user_adv": user_adv,
             "adversary_adv": adversary_adv,
             "moves": moves,
@@ -985,6 +945,26 @@ class RendererService:
             "buttons": buttons,
         }
         return view
+
+    @staticmethod
+    def _material_diff(board, player_color) -> tuple[list[str], list[str], int]:
+        """What each side has more of, the way Lichess shows it (lila's
+        getMaterialDiff): equal pieces cancel out per type, so an even trade
+        leaves nothing. Returns the player's extra pieces, the opponent's
+        (letters, strongest first), and the player's lead in points."""
+        import chess
+
+        mine: list[str] = []
+        theirs: list[str] = []
+        lead = 0
+        for piece_type, value in ((chess.QUEEN, 9), (chess.ROOK, 5), (chess.BISHOP, 3),
+                                  (chess.KNIGHT, 3), (chess.PAWN, 1)):
+            extra = (len(board.pieces(piece_type, player_color))
+                     - len(board.pieces(piece_type, not player_color)))
+            side = mine if extra > 0 else theirs
+            side.extend([chess.piece_symbol(piece_type).upper()] * abs(extra))
+            lead += extra * value
+        return mine, theirs, lead
 
     def render_play_screen(self, game_id: str, player_name: str, db: Session,
                             view_mode: str = "3d") -> bytes:

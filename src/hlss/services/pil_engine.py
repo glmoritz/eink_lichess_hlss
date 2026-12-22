@@ -247,42 +247,14 @@ class PilEngine:
         img.paste(im.convert("L"), (int(x), int(y)), im.split()[3])
         return im.width
 
-    def _draw_captured(self, draw: ImageDraw.ImageDraw, x: int, y: int,
-                       captured: list, adv: str = "") -> None:
-        """Row of captured pieces as Unicode glyphs. Equal pieces are stacked
-        with a small overlap to stay compact; per type at most a few are shown,
-        and the material '+N' advantage is appended. Empty -> dash."""
-        if not captured:
-            self.text(draw, (x, y + 2), "—", self.f_mac_small)
-            return
-        from collections import Counter
-        value = {"Q": 0, "R": 1, "B": 2, "N": 3, "P": 4}
-        counts = Counter(letter for (letter, _w) in captured)
-        white = captured[0][1]
-        f = self.f_glyph
-        step = 6                                  # overlap step for equal pieces
-        gw = max(1, self.text_w(draw, self._cap_glyph("Q", white), f))
-        cx, limit = x, x + 150
-        for letter in sorted(counts, key=lambda l: value.get(l, 9)):
-            n = counts[letter]
-            sym = self._cap_glyph(letter, white)
-            shown = min(n, 5)
-            for i in range(shown):
-                draw.text((cx + i * step, y), sym, fill=BLACK, font=f)
-            cx += (shown - 1) * step + gw + 3
-            if cx > limit:
-                break
-        if adv:
-            draw.text((cx + 2, y + 2), adv, fill=BLACK, font=self.f_mac_small)
-
     def _player_box(self, img: Image.Image, draw: ImageDraw.ImageDraw, box,
-                    name: str, captured: list, adv: str = "",
+                    name: str, material: list[str], adv: str = "",
                     move: Optional[tuple] = None,
                     text_lines: Optional[list[str]] = None,
                     active: bool = False) -> None:
         """Compact side box hugging a board wedge. Geneva is fixed-width, so
         everything is laid out multiline to fit the narrow column: the name
-        wraps (<=2 lines), captured pieces wrap into a glyph grid, and the
+        wraps (<=2 lines), the extra pieces wrap into a glyph grid, and the
         bottom shows either `text_lines` (e.g. game-over summary) or a `move`
         = (prefix, san, white) drawn with a NATIVE 2D piece sprite.
 
@@ -318,16 +290,17 @@ class PilEngine:
         move_h = 34 if (move and (move[1] or move[0])) else 0
         foot_h = move_h + len(tlines) * 13
         cap_bottom = y1 - pad - foot_h
-        # captured pieces — Unicode glyphs, wrapped into a multiline grid
-        if captured:
+        # extra pieces — solid glyphs whatever the side (outlines vanish at
+        # this size), wrapped into a multiline grid
+        if material:
             f = self.f_glyph
-            gw = max(12, self.text_w(draw, self._cap_glyph("Q", captured[0][1]), f))
+            gw = max(12, self.text_w(draw, self._cap_glyph("Q", False), f))
             cols = max(1, iw // gw)
             c, rowtop = 0, yy
-            for (letter, white) in captured:
+            for letter in material:
                 if rowtop + gw > cap_bottom:
                     break
-                draw.text((left + c * gw, rowtop), self._cap_glyph(letter, white),
+                draw.text((left + c * gw, rowtop), self._cap_glyph(letter, False),
                           fill=BLACK, font=f)
                 c += 1
                 if c >= cols:
@@ -863,7 +836,7 @@ class PilEngine:
 
         view keys: title, orientation_white, squares[(dc,dr,symbol|None,dark)],
         last_move[(dc,dr)], loser_king|None, rank_labels[8], file_labels[8],
-        adversary_name, adversary_captured[(LETTER,white)], move_title,
+        adversary_name, adversary_material[LETTER], move_title,
         move_preview, preview_lines|None, last_move_san(optional),
         buttons[10] of (label, white, is_move).
         """
@@ -960,7 +933,7 @@ class PilEngine:
         last_san = self._last_san(view)
         self._player_box(img, draw, (6, 56, 134, 196),
                          view.get("adversary_name", ""),
-                         view.get("adversary_captured", []),
+                         view.get("adversary_material", []),
                          view.get("adversary_adv", ""),
                          move=("Últ:", last_san or "",
                                view.get("last_move_white", False)),
@@ -975,7 +948,7 @@ class PilEngine:
             me_text = None
         self._player_box(img, draw, (666, 56, 794, 196),
                          view.get("user_name", ""),
-                         view.get("user_captured", []),
+                         view.get("user_material", []),
                          view.get("user_adv", ""),
                          move=me_move, text_lines=me_text,
                          active=view.get("turn") == "me")
@@ -1081,7 +1054,7 @@ class PilEngine:
             self.text(draw, (px0 + 4, 60),
                       self._fit(draw, status, self.f_mac_title, px1 - px0 - 8),
                       self.f_mac_title)
-        self._play_2d_opponent_block(img, draw, view, px0, 88, px1, 144)
+        self._play_2d_players_block(img, draw, view, px0, 88, px1, 144)
         self._play_2d_moves_block(img, draw, view, px0, 152, px1, 348)
         self._play_2d_preview_block(img, draw, view, px0, 356, px1, 422)
 
@@ -1091,28 +1064,31 @@ class PilEngine:
 
     # ---- 2D right-column blocks ----------------------------------------
 
-    def _play_2d_opponent_block(self, img, draw, view, x0, y0, x1, y1) -> None:
-        """Top right block: opponent name + captured-pieces row."""
+    def _play_2d_players_block(self, img, draw, view, x0, y0, x1, y1) -> None:
+        """Top right block: the opponent on the left, me on the right, each
+        with the pieces that side has more of and its "+N" lead."""
         pad = 4
-        name = view.get("adversary_name", "") or "—"
         f = self.f_mac
-        self.text(draw, (x0 + pad, y0 + pad),
-                  self._fit(draw, name, f, x1 - x0 - 2 * pad), f)
-        # captured pieces row right below the name
-        cy = y0 + pad + 18
-        cx = x0 + pad
-        cap = view.get("adversary_captured", [])
-        for letter, white in cap:
-            im = self._glyph2d_img(letter.lower(), white)
-            if im is None:
-                break
-            if cx + im.width > x1 - pad:
-                break
-            img.paste(im, (cx, cy), im)
-            cx += im.width + 1
-        adv = view.get("adversary_adv", "")
-        if adv:
-            self.text(draw, (cx + 4, cy + 4), adv, self.f_mac_small)
+        half = (x1 - x0) // 2 - 2 * pad
+        for side, right in (("adversary", False), ("user", True)):
+            name = self._fit(draw, view.get(f"{side}_name", "") or "—", f, half)
+            nx = x1 - pad - self.text_w(draw, name, f) if right else x0 + pad
+            self.text(draw, (nx, y0 + pad), name, f)
+
+            sprites = [im for letter in view.get(f"{side}_material", [])
+                       if (im := self._glyph2d_img(letter.lower(), False)) is not None]
+            adv = view.get(f"{side}_adv", "")
+            adv_w = self.text_w(draw, adv, f) + 5 if adv else 0
+            # Very uneven games: overlap the pieces rather than drop some.
+            total = sum(im.width + 1 for im in sprites)
+            squeeze = min(1.0, (half - adv_w) / total) if total else 1.0
+            cx = x1 - pad - adv_w - total * squeeze if right else x0 + pad
+            cy = y0 + pad + 18
+            for im in sprites:
+                img.paste(im, (round(cx), cy), im)
+                cx += (im.width + 1) * squeeze
+            if adv:
+                self.text(draw, (round(cx) + 5, cy + 10), adv, f)
         # divider under
         draw.line([x0, y1, x1, y1], fill=BLACK, width=1)
 
