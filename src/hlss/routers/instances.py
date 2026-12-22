@@ -461,20 +461,28 @@ def get_frame_metadata(
         except Exception:
             logger.exception("outgoing challenge poll failed")
 
-    # Check if we have a frame - if not, render one first
-    # If there is a current game, sync its state first and re-render if status changed
-    if instance.current_game_id and instance.linked_account_id:
+    # Sync the account's games, then open one with news or redraw the current one.
+    from hlss.services import focus
+
+    if instance.linked_account_id and (
+        instance.current_game_id
+        or (instance.current_screen == ScreenType.NEW_MATCH and focus.sync_due(instance.id))
+    ):
         try:
             # What the last frame showed: position and status. A game can end
             # without a move (resignation, timeout), so the FEN is not enough.
-            game_before = db.get(Game, instance.current_game_id)
+            game_id = instance.current_game_id
+            game_before = db.get(Game, game_id) if game_id else None
             before = (game_before.fen, game_before.status) if game_before else None
 
             # Sync games for the linked account (may update this game's status)
             processor = InputProcessorService(db)
             processor.sync_active_games_for_account(instance.linked_account_id)
 
-            game_after = db.get(Game, instance.current_game_id)
+            if focus.jump(db, instance):
+                return _fresh_frame_metadata(instance, db)
+
+            game_after = db.get(Game, game_id) if game_id else None
             after = (game_after.fen, game_after.status) if game_after else None
 
             # Re-render immediately to reflect the new game state
@@ -482,7 +490,7 @@ def get_frame_metadata(
                 return _fresh_frame_metadata(instance, db)
         except Exception:
             # Don't fail the endpoint on sync/render errors; fall back to existing frame
-            pass
+            logger.exception("game sync during a frame poll failed")
 
     if not instance.last_frame_id:
         frame = _render_frame(instance, db)
@@ -926,6 +934,12 @@ def _render_frame(instance: Instance, db: Session) -> Frame:
         top_enabled_mask=top_enabled_mask,
         full_refresh=full_refresh,
     )
+    if instance.current_screen == ScreenType.PLAY and not games_menu.is_open(instance.id):
+        shown = db.get(Game, instance.current_game_id) if instance.current_game_id else None
+        if shown is not None:
+            from hlss.services import focus
+
+            focus.mark_seen(shown)
     db.add(frame)
     db.flush()  # Flush to get the frame ID
     instance.last_frame_id = frame.id

@@ -6,8 +6,9 @@
 #   deploy/deploy.sh -m "message"    # commit every change first, then deploy
 #
 # The host's `docker compose build` fails (bake needs --allow=network.host), so
-# the image is built with `docker build --network host`. Migrations are not run
-# here: when a change adds one, run `alembic upgrade head` afterwards.
+# the image is built with `docker build --network host`. Migrations run from the
+# new image just before the restart, while the old code still serves: they must
+# only add things the old code can ignore.
 set -euo pipefail
 
 HOST=pfsense
@@ -52,6 +53,7 @@ have=$(git rev-parse --short HEAD)
 [[ "$have" == "$want" ]] || { echo "host is at $have, expected $want" >&2; exit 1; }
 docker tag "$image" "${image%%:*}:rollback" 2>/dev/null || true
 docker build -q --network host -f deploy/Dockerfile -t "$image" .
+docker run --rm --network "container:$container" --env-file .env "$image" alembic upgrade head
 docker compose -f deploy/compose.yml up -d --no-build
 for _ in $(seq 1 30); do
     if docker exec "$container" python -c \

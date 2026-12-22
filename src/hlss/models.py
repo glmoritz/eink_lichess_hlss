@@ -124,6 +124,10 @@ class Game(Base):
     last_move: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     moves: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # Space-separated UCI moves
     move_state: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Position last drawn for the player, and since when newer news waits
+    # (services/focus.py opens such games by itself).
+    seen_state: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    news_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

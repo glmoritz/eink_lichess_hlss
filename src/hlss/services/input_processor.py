@@ -409,8 +409,7 @@ class InputProcessorService:
     ) -> tuple[bool, Optional[str]]:
         """Start a game from the new-match selection.
 
-        Stockfish AI -> a game starts immediately on Lichess; pull it into our
-        DB and jump straight to the PLAY screen. Human -> send a correspondence
+        Stockfish AI -> a game starts immediately (_start_ai_game). Human -> send a correspondence
         challenge (they must accept before a game exists), and report it.
         """
         account = self._ensure_account(instance)
@@ -428,18 +427,7 @@ class InputProcessorService:
             color = NEW_MATCH_COLORS[0]
 
         if selected.is_ai:
-            # Local Stockfish: instant, offline, works for any account (even with
-            # no Lichess token).
-            try:
-                game = local_backend.create_ai_game(
-                    self.db, account, instance, selected.ai_level or 3, color
-                )
-            except Exception as exc:
-                return False, f"Falha ao iniciar IA: {str(exc)[:80]}"
-            instance.current_screen = ScreenType.PLAY
-            instance.current_game_id = game.id
-            self.db.commit()
-            return True, f"{selected.friendly_name}: jogo iniciado"
+            return self._start_ai_game(instance, account, selected.ai_level or 3, color)
 
         if selected.partner_account_id:
             # Local human match vs another local account/device on this HLSS.
@@ -486,6 +474,56 @@ class InputProcessorService:
                                         selected.friendly_name, color)
         return True, f"Desafio enviado a {selected.friendly_name}"
 
+    def _start_ai_game(
+        self, instance: Instance, account: LichessAccount, level: int, color: str
+    ) -> tuple[bool, Optional[str]]:
+        """Start a game against Stockfish and open it.
+
+        A Lichess account plays Lichess's own Stockfish, whose low levels are
+        much weaker than ours at the same number. An account without a token
+        plays the engine on this server.
+        """
+        name = ai_adversary_label(level)
+        try:
+            if not account.api_token:
+                game = local_backend.create_ai_game(self.db, account, instance, level, color)
+            else:
+                created = LichessService(account.api_token).create_ai_challenge(
+                    level=level, color=color
+                )
+                game = self._open_created_game(account, self._extract_game_id(created))
+        except Exception as exc:
+            return False, f"Falha ao iniciar IA: {str(exc)[:80]}"
+
+        if game is None:
+            # Created, but Lichess doesn't list it yet: it opens by itself on a
+            # later poll (services/focus.py). Say so, or "Criar" gets pressed again.
+            state = load_new_match_state(instance)
+            state["notice"] = "Jogo criado, abrindo..."
+            instance.current_screen = ScreenType.NEW_MATCH
+            instance.current_game_id = None
+            self._save_new_match_state(instance, state)
+            return True, f"{name}: jogo criado"
+        self._show_game(instance, game.id)
+        self.db.commit()
+        return True, f"{name}: jogo iniciado"
+
+    def _open_created_game(
+        self, account: LichessAccount, game_id: Optional[str]
+    ) -> Optional[Game]:
+        """The Game row of a game Lichess just created, or None if the sync
+        doesn't bring it yet. Never falls back to some other game."""
+        if not game_id:
+            return None
+        try:
+            self.sync_active_games_for_account(account.id)
+        except Exception:
+            self.db.rollback()
+        game = self._find_local_game(account.id, game_id)
+        if game is None or not game.lichess_game_id.startswith(game_id[:8]):
+            return None
+        return game
+
     def _repeat_game(self, instance: Instance, game: Game) -> tuple[bool, Optional[str]]:
         """Start a fresh game vs the same opponent as the finished `game`
         ("Repetir Jogo" on the game-over screen). Stockfish AI is identified by
@@ -508,14 +546,7 @@ class InputProcessorService:
 
         try:
             if ai_level is not None:
-                # Local Stockfish rematch — instant, offline.
-                new_game = local_backend.create_ai_game(
-                    self.db, account, instance, ai_level, color
-                )
-                instance.current_screen = ScreenType.PLAY
-                instance.current_game_id = new_game.id
-                self.db.commit()
-                return True, f"{opp}: novo jogo"
+                return self._start_ai_game(instance, account, ai_level, color)
 
             # Human adversary -> correspondence challenge (needs them to accept).
             if not opp:

@@ -65,6 +65,13 @@ def _finish(db: Session, instance: Instance, notice: Optional[str]) -> None:
     db.commit()
 
 
+def forget_if_opened(db: Session, instance: Instance, game: Any) -> None:
+    """Drop the pending challenge when `game` is the one it became."""
+    p = pending(instance)
+    if p and (game.lichess_game_id or "").startswith(p["id"]):
+        _finish(db, instance, None)
+
+
 def cancel(db: Session, instance: Instance) -> tuple[bool, Optional[str]]:
     """Withdraw the pending challenge."""
     p = pending(instance)
