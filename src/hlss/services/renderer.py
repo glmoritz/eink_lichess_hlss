@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from hlss.config import get_settings
 from hlss.schemas import ButtonAction, MoveState, MoveStateStep, ScreenType
+from hlss.services.backends import is_puzzle
 from hlss.services.html_renderer import render_html_file_to_png
 from hlss.services.move_selection import MoveSelectionHelper
 from hlss.services.pil_engine import PilEngine
@@ -477,7 +478,7 @@ class RendererService:
         ]
         png = self.engine.render_games_menu(entries, page, pages)
         pressed = self.engine.render_games_menu_pressed_strip(entries)
-        bottom_mask = sum(1 << i for i in range(len(entries))) | (1 << 6) | (1 << 7)
+        bottom_mask = sum(1 << i for i in range(len(entries))) | (1 << 5) | (1 << 6) | (1 << 7)
         top_mask = self.top_enabled_mask(self.engine.games_menu_top_keys(page, pages))
         return png, pressed, bottom_mask, top_mask
 
@@ -556,6 +557,9 @@ class RendererService:
         if view is None:
             return None
         view["mode"] = view_mode
+        if view.get("puzzle") and view_mode != "2d":
+            # The 3D layout has no title line: say it in the opponent's box.
+            view["adversary_name"] = view["title"]
         try:
             return self.engine.render_play(view)
         except Exception:
@@ -944,6 +948,10 @@ class RendererService:
             "preview_white": preview_white,
             "buttons": buttons,
         }
+        if is_puzzle(game):
+            from hlss.services import puzzles
+
+            puzzles.decorate_view(view, game)
         return view
 
     @staticmethod

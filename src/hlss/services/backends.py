@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 BACKEND_LICHESS = "lichess"
 BACKEND_LOCAL = "local"
+BACKEND_PUZZLE = "puzzle"  # a Lichess puzzle: see services/puzzles.py
 
 _AI_PREFIX = "Stockfish level "
 
@@ -276,6 +277,10 @@ class LocalBackend:
 
 # Module-level instance (stateless; safe to share).
 local_backend = LocalBackend()
+
+
+def is_puzzle(game: Game) -> bool:
+    return getattr(game, "backend", BACKEND_LICHESS) == BACKEND_PUZZLE
 
 
 def is_local(game: Game) -> bool:

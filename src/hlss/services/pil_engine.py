@@ -1129,7 +1129,7 @@ class PilEngine:
         self._mac_box(draw, (x0, y0, x1, y1), shadow=False, width=1)
         cx = (x0 + x1) // 2
         # "Sua jogada:" label at the top of the box
-        self.text(draw, (x0 + 8, y0 + 6), "Sua jogada:", self.f_mac_small)
+        self.text(draw, (x0 + 8, y0 + 6), view.get("preview_label", "Sua jogada:"), self.f_mac_small)
         # The composing move (or game-over text) sits centred underneath.
         plines = view.get("preview_lines")
         if plines:
@@ -1235,9 +1235,9 @@ class PilEngine:
         gray desktop, listing the games of this page against the bottom key
         that opens each one.
 
-        entries: up to 6 dicts with name, side ("Brancas"/"Pretas"),
+        entries: up to 5 dicts with name, side ("Brancas"/"Pretas"),
         status (long, for the row), short (for the key-cap), current (bool).
-        Key 7 is "Novo jogo", key 8 "Fechar"; the menu key (BTN_11) is drawn
+        Key 6 is "Problemas", key 7 "Novo jogo", key 8 "Fechar"; the menu key (BTN_11) is drawn
         pressed, the way the device shows its open chevron.
         """
         img = self._canvas()
@@ -1255,19 +1255,20 @@ class PilEngine:
         self._window_title(draw, (wx0, wy0, wx1), "Jogos",
                            right=f"{page + 1}/{pages}" if pages > 1 else "")
 
-        rows = list(entries[:6]) + [{"name": "Novo jogo", "new": True}]
+        rows = [(i + 1, e) for i, e in enumerate(entries[:5])]
+        rows += [(6, {"action": "Problemas"}), (7, {"action": "Novo jogo"})]
         ry, rh = wy0 + 40, 43
-        for i, e in enumerate(rows):
+        for i, (key, e) in enumerate(rows):
             y = ry + i * rh
             if i:
                 draw.line([(wx0 + 12, y - 3), (wx1 - 12, y - 3)], fill=BLACK, width=1)
             # key number, boxed like a key-cap: "press this key"
             kx = wx0 + 14
             draw.rectangle([kx, y + 4, kx + 26, y + 30], outline=BLACK, width=2)
-            self.text_centered(draw, kx + 13, y + 9, str(i + 1), self.f_mac)
+            self.text_centered(draw, kx + 13, y + 9, str(key), self.f_mac)
             nx = kx + 40
-            if e.get("new"):
-                self.text(draw, (nx, y + 7), "Novo jogo", self.f_mac_title)
+            if e.get("action"):
+                self.text(draw, (nx, y + 7), e["action"], self.f_mac_title)
                 continue
             name = self._fit(draw, e.get("name", "—"), self.f_mac_title, 330)
             self.text(draw, (nx, y + 7), name, self.f_mac_title)
@@ -1288,11 +1289,12 @@ class PilEngine:
 
     @staticmethod
     def games_menu_footer(entries: list[dict]) -> list:
-        """Footer tokens of the games menu: 1..6 the games (two-line caps),
-        7 "Novo jogo", 8 "Fechar"."""
+        """Footer tokens of the games menu: 1..5 the games (two-line caps),
+        6 "Problemas", 7 "Novo jogo", 8 "Fechar"."""
         tokens: list = [None] * 8
-        for i, e in enumerate(entries[:6]):
+        for i, e in enumerate(entries[:5]):
             tokens[i] = (f"{e.get('key_name') or e.get('name', '')}\n{e.get('short', '')}",)
+        tokens[5] = ("Problemas",)
         tokens[6] = ("Novo\njogo",)
         tokens[7] = ("Fechar",)
         return tokens

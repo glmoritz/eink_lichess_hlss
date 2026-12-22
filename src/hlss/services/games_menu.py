@@ -4,7 +4,8 @@ The games menu is the app's counterpart of the device chevron: BTN_11
 opens it over whatever screen is showing (PLAY or NEW_MATCH), the same key
 closes it again. While it is open it owns every app key:
 
-    BTN_1..BTN_6  open the game listed on that key (current page)
+    BTN_1..BTN_5  open the game listed on that key (current page)
+    BTN_6         "Problemas": Lichess puzzles (services/puzzles.py)
     BTN_7         "Novo jogo": go to the new-game screen
     BTN_8         "Fechar": close the menu
     BTN_11        close the menu
@@ -14,7 +15,7 @@ Like view_state, a restart simply closes every menu; that is the safe
 default, so no migration is worth it.
 """
 
-GAMES_PER_PAGE = 6
+GAMES_PER_PAGE = 5
 
 _open_page: dict[str, int] = {}
 

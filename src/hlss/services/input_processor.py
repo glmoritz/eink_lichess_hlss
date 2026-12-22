@@ -25,7 +25,14 @@ from hlss.models import (
 )
 from hlss.schemas import MoveState, MoveStateStep
 from hlss.services import games_menu
-from hlss.services.backends import BACKEND_LOCAL, is_local, local_backend
+from hlss.services.backends import (
+    BACKEND_LICHESS,
+    BACKEND_LOCAL,
+    BACKEND_PUZZLE,
+    is_local,
+    is_puzzle,
+    local_backend,
+)
 from hlss.services.lichess import LichessService
 from hlss.services.move_selection import MoveSelectionHelper
 from hlss.services.new_match_state import (
@@ -38,9 +45,9 @@ from hlss.services.new_match_state import (
 )
 
 
-# Games-menu keys: BTN_1..BTN_6 pick the game shown on that key.
+# Games-menu keys: BTN_1..BTN_5 pick the game shown on that key.
 MENU_GAME_KEYS: dict[ButtonType, int] = {
-    ButtonType(f"BTN_{i + 1}"): i for i in range(6)
+    ButtonType(f"BTN_{i + 1}"): i for i in range(games_menu.GAMES_PER_PAGE)
 }
 
 
@@ -200,6 +207,7 @@ class InputProcessorService:
         return (
             self.db.query(Game)
             .filter(Game.account_id == instance.linked_account_id)
+            .filter(Game.backend != BACKEND_PUZZLE)  # has its own menu key
             .filter(
                 (Game.status.in_([GameStatus.CREATED, GameStatus.STARTED]))
                 | (Game.updated_at >= cutoff)
@@ -270,6 +278,14 @@ class InputProcessorService:
                 return False, None
             games_menu.set_page(instance.id, new)
             return True, None
+
+        if button == ButtonType.BTN_6:
+            from hlss.services import puzzles
+
+            opened, error = puzzles.open_puzzle(self.db, instance)
+            if opened:
+                games_menu.close(instance.id)
+            return opened, error
 
         if button == ButtonType.BTN_7:
             self._show_new_match(instance)
@@ -772,7 +788,7 @@ class InputProcessorService:
             self.db.query(Game)
             .filter(Game.account_id == account.id)
             .filter(Game.status == GameStatus.STARTED)
-            .filter(Game.backend != BACKEND_LOCAL)
+            .filter(Game.backend == BACKEND_LICHESS)
             .all()
         )
         for db_game in db_games:
@@ -1251,6 +1267,12 @@ class InputProcessorService:
                 pass
 
         if game.status != GameStatus.STARTED:
+            if is_puzzle(game):
+                if button != ButtonType.BTN_8:  # BTN_8 = "Próximo"
+                    return False, None
+                from hlss.services import puzzles
+
+                return puzzles.open_puzzle(self.db, instance)
             # BTN_8 = "Repetir Jogo" on the game-over screen -> rematch the same
             # opponent. Any other button just re-shows the game-over board.
             if button == ButtonType.BTN_8:
@@ -1322,6 +1344,10 @@ class InputProcessorService:
         game = self.db.get(Game, instance.current_game_id)
         if not game or game.status != GameStatus.STARTED:
             return None
+
+        if is_puzzle(game):
+            # BTN_16 is only "Voltar" here; pressed idle it does nothing.
+            return "Segure para ver a solucao" if button == buttons.DRAW else None
 
         if button == buttons.DRAW:
             # BTN_15 has no move-composition role, so a short press is always a

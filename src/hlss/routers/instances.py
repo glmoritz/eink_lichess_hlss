@@ -47,7 +47,7 @@ from hlss.schemas import (
 )
 from hlss.security import require_llss_auth
 from hlss.services import games_menu
-from hlss.services.backends import is_local, local_backend
+from hlss.services.backends import is_local, is_puzzle, local_backend
 from hlss.services.input_processor import InputProcessorService
 from hlss.services.lichess import LichessService
 from hlss.services.renderer import RendererService
@@ -261,6 +261,11 @@ def receive_instance_input(
                 error_message = "Game not found"
             elif not game.account:
                 error_message = "No linked account"
+            elif is_puzzle(game):
+                from hlss.services import puzzles, refresh_state
+
+                puzzles.submit_move(db, game, move_uci)
+                refresh_state.mark(instance.id)
             elif is_local(game):
                 # Local backend: apply our move + (for an AI game) Stockfish's
                 # reply, synchronously. No network.
@@ -293,6 +298,7 @@ def receive_instance_input(
             if (
                 _game
                 and not is_local(_game)
+                and not is_puzzle(_game)
                 and _game.status == GameStatus.STARTED
                 and _game.account
                 and _game.account.api_token
@@ -661,6 +667,14 @@ def _handle_play_long_press(
     if game.status != GameStatus.STARTED:
         # Already over — nothing to do.
         return False, None
+
+    if is_puzzle(game):
+        if button != buttons.DRAW:
+            return False, None
+        from hlss.services import puzzles, refresh_state
+
+        refresh_state.mark(instance.id)
+        return puzzles.show_solution(db, game), None
 
     if is_local(game):
         if button == buttons.DRAW:

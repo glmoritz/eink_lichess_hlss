@@ -38,6 +38,24 @@ class LichessService:
         """Get detailed information about a specific game."""
         return self.client.games.export(game_id)
 
+    # Puzzle batches go through httpx: a key press waits on them, so they need
+    # a short timeout.
+    def _puzzle_batch(self, method: str, **kwargs: Any) -> dict[str, Any]:
+        response = httpx.request(
+            method, f"{self.settings.lichess_base_url}/api/puzzle/batch/mix",
+            headers={"Authorization": f"Bearer {self.api_token}"}, timeout=6.0, **kwargs)
+        response.raise_for_status()
+        return response.json()
+
+    def get_puzzles(self, count: int) -> list[dict[str, Any]]:
+        """Puzzles near the user's puzzle rating that they haven't seen."""
+        return self._puzzle_batch("GET", params={"nb": count}).get("puzzles") or []
+
+    def solve_puzzles(self, solutions: list[dict[str, Any]], count: int) -> dict[str, Any]:
+        """Report results ({"id", "win", "rated"}). The reply has the new rating
+        ("glicko"), each change ("rounds") and `count` new "puzzles"."""
+        return self._puzzle_batch("POST", params={"nb": count}, json={"solutions": solutions})
+
     def get_friends(self) -> list[dict[str, Any]]:
         """Return the authenticated user\'s followed players (friends)."""
         return list(self.client.relations.get_users_followed())

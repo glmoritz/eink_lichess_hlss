@@ -132,10 +132,10 @@ def test_menu_pages_and_picks_on_second_page(setup):
     assert press(db, inst, buttons.PREV) == (False, None)  # already first page
     assert press(db, inst, buttons.NEXT)[0]
     assert press(db, inst, buttons.NEXT) == (False, None)  # last page
-    # page 2 holds games 7 and 8; key 3 is empty there
-    assert press(db, inst, B.BTN_3) == (False, None)
+    # page 2 holds games 6 to 8; key 4 is empty there
+    assert press(db, inst, B.BTN_4) == (False, None)
     assert games_menu.is_open(inst.id)
-    press(db, inst, B.BTN_2)
+    press(db, inst, B.BTN_3)
     assert inst.current_game_id == games[7].id
 
 
@@ -184,7 +184,7 @@ def test_games_menu_renders(setup):
     press(db, inst, buttons.APP_MENU)
     png, pressed, bottom_mask, top_mask = RendererService().render_games_menu(inst, db)
     assert _is_pure_bw(png)
-    assert bottom_mask == 0xFF            # 6 games + Novo jogo + Fechar
+    assert bottom_mask == 0xFF            # 5 games + Problemas + Novo jogo + Fechar
     assert top_mask == (1 << 2) | (1 << 4)  # menu + ▶ (page 1 of 2)
 
 

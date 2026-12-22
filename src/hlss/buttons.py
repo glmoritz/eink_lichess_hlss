@@ -15,7 +15,7 @@ Roles of the top keys, shared by every screen of this app:
     BTN_12  previous (game, or page in the games list)
     BTN_13  next
     BTN_14  PLAY: 2D/3D view
-    BTN_15  PLAY: draw (long press).    NEW_MATCH: accept a challenge
+    BTN_15  PLAY: draw (long press); in a puzzle, show the solution. NEW_MATCH: accept a challenge
     BTN_16  PLAY: resign (long press), or back while composing a move.
             NEW_MATCH: decline a challenge
 """

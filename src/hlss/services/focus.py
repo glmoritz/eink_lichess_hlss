@@ -4,7 +4,8 @@ While LLSS polls, ``jump`` looks at every game of the instance's account and
 opens the one with news: the opponent moved, a new game waits for our first
 move, or a game ended. The rules:
 
-  - The game on screen stays if it is our turn there.
+  - The game on screen stays if it is our turn there. A puzzle only stays for
+    ``LONG_HOLD_S`` after the last key press: it can be resumed from the menu.
   - With news in several games, the one that has waited longest opens first.
   - News counts once. Drawing a game marks it as seen, so looking around with
     ◀/▶ never bounces back to a move the player has already looked at.
@@ -27,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from hlss.models import Frame, Game, GameStatus, Instance, ScreenType
 from hlss.services import games_menu, refresh_state
+from hlss.services.backends import BACKEND_PUZZLE, is_puzzle
 
 HOLD_S = 30
 LONG_HOLD_S = 300
@@ -80,7 +82,9 @@ def _held(db: Session, instance: Instance, current: Optional[Game]) -> bool:
         return False
     finished = current is not None and current.status not in (
         GameStatus.CREATED, GameStatus.STARTED)
-    hold = LONG_HOLD_S if finished or games_menu.is_open(instance.id) else HOLD_S
+    long = finished or games_menu.is_open(instance.id) or (
+        current is not None and is_puzzle(current))
+    hold = LONG_HOLD_S if long else HOLD_S
     return (datetime.utcnow() - frame.created_at).total_seconds() < hold
 
 
@@ -94,6 +98,7 @@ def jump(db: Session, instance: Instance) -> bool:
     news = [
         g for g in db.query(Game).filter(
             Game.account_id == instance.linked_account_id,
+            Game.backend != BACKEND_PUZZLE,
             # A local match belongs to one device, not to the whole account.
             (Game.instance_id.is_(None)) | (Game.instance_id == instance.id),
         ) if _is_news(g)
@@ -109,7 +114,9 @@ def jump(db: Session, instance: Instance) -> bool:
     if instance.current_screen == ScreenType.PLAY and instance.current_game_id:
         current = db.get(Game, instance.current_game_id)
     waiting = [g for g in news if g is not current]
-    if not waiting or (current is not None and _has_move(current)):
+    if not waiting:
+        return False
+    if current is not None and _has_move(current) and not is_puzzle(current):
         return False
     if _held(db, instance, current):
         return False
