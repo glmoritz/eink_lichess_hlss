@@ -465,20 +465,20 @@ def get_frame_metadata(
     # If there is a current game, sync its state first and re-render if status changed
     if instance.current_game_id and instance.linked_account_id:
         try:
-            # Capture previous status
+            # What the last frame showed: position and status. A game can end
+            # without a move (resignation, timeout), so the FEN is not enough.
             game_before = db.get(Game, instance.current_game_id)
-            prev_fen = game_before.fen if game_before else None
+            before = (game_before.fen, game_before.status) if game_before else None
 
             # Sync games for the linked account (may update this game's status)
             processor = InputProcessorService(db)
             processor.sync_active_games_for_account(instance.linked_account_id)
 
-            # Reload the game and check status
             game_after = db.get(Game, instance.current_game_id)
-            new_fen = game_after.fen if game_after else None
+            after = (game_after.fen, game_after.status) if game_after else None
 
-            # If status changed, re-render immediately to reflect new game state
-            if prev_fen is not None and new_fen is not None and prev_fen != new_fen:
+            # Re-render immediately to reflect the new game state
+            if before is not None and after is not None and before != after:
                 return _fresh_frame_metadata(instance, db)
         except Exception:
             # Don't fail the endpoint on sync/render errors; fall back to existing frame

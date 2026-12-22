@@ -755,11 +755,10 @@ class InputProcessorService:
                         state = None
                     if isinstance(state, dict):
                         gamestate = state.get("state") or state
-                        db_game.moves = gamestate.get("moves")
-                        db_game.fen = gamestate.get("fen", db_game.fen)
-                        db_game.last_move = gamestate.get("lastMove", db_game.last_move)
-                        db_game.is_my_turn = bool(gamestate.get("isMyTurn", False))
                         db_game.status = self._map_game_status(gamestate.get("status"))
+                        self._apply_streamed_moves(
+                            db_game, state.get("initialFen"), gamestate.get("moves") or ""
+                        )
                         db_game.raw_json = json.dumps(
                             state,
                             default=lambda obj: (
@@ -940,6 +939,29 @@ class InputProcessorService:
 
     def _determine_opponent_username(self, username: str, game_data: dict[str, Any]) -> str | None:
         return game_data["opponent"]["id"] or game_data["opponent"]["username"]
+
+    @staticmethod
+    def _apply_streamed_moves(game: Game, initial_fen: Optional[str], moves: str) -> None:
+        """Set the position from a Board stream's move list. The stream carries
+        only the moves: no FEN, last move or side to move, so they are rebuilt
+        here. Set `game.status` first; the turn depends on it."""
+        start = initial_fen or game.initial_fen or chess.STARTING_FEN
+        if start == "startpos":
+            start = chess.STARTING_FEN
+        game.moves = moves
+        game.is_my_turn = False
+        if moves:
+            game.last_move = moves.split()[-1]
+        try:
+            board = chess.Board(start)
+            for uci in moves.split():
+                board.push(chess.Move.from_uci(uci))
+        except Exception:
+            return  # keep the final status even if the position can't be rebuilt
+        game.initial_fen = start
+        game.fen = board.fen()
+        mine = chess.WHITE if game.player_color == GameColor.WHITE else chess.BLACK
+        game.is_my_turn = board.turn == mine and game.status == GameStatus.STARTED
 
     def _map_game_status(self, status_value: Optional[str]) -> GameStatus:
         mapping = {
